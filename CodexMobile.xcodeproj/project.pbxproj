@@ -21,9 +21,22 @@
 		4A55C8812F49F08A002FA679 /* CodexMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CodexMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		4AD967F42F4A0E9A009C181B /* Exceptions for "CodexMobile" folder in "CodexMobile" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 4A55C8732F49F089002FA679 /* CodexMobile */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		4A55C8762F49F089002FA679 /* CodexMobile */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4AD967F42F4A0E9A009C181B /* Exceptions for "CodexMobile" folder in "CodexMobile" target */,
+			);
 			path = CodexMobile;
 			sourceTree = "<group>";
 		};
@@ -331,6 +344,10 @@
 				DEVELOPMENT_TEAM = 42NMTS82GU;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CodexMobile/Info.plist;
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
+				INFOPLIST_KEY_NSBonjourServices_0 = _codexmobile._tcp.;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "CodexMobile discovers and connects to your local Codex macOS app.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -363,6 +380,10 @@
 				DEVELOPMENT_TEAM = 42NMTS82GU;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CodexMobile/Info.plist;
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
+				INFOPLIST_KEY_NSBonjourServices_0 = _codexmobile._tcp.;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "CodexMobile discovers and connects to your local Codex macOS app.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
