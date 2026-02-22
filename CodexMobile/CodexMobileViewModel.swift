@@ -108,12 +108,14 @@ struct DiscoveredService: Identifiable, Hashable {
 struct SessionThread: Decodable, Identifiable, Hashable {
     let id: String
     let title: String?
+    let preview: String?
     let cwd: String?
     let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id
         case title
+        case preview
         case cwd
         case updatedAt = "updated_at"
     }

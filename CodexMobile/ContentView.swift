@@ -390,10 +390,10 @@ struct ContentView: View {
     }
 
     private func displayTitle(for thread: SessionThread) -> String {
-        guard let title = thread.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+        guard let preview = thread.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty else {
             return "Untitled"
         }
-        return title
+        return preview
     }
 
     private func isThreadSelected(_ thread: SessionThread) -> Bool {
