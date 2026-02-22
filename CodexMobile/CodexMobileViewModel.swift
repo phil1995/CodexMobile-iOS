@@ -69,12 +69,6 @@ struct RESTRateLimitsSnapshot: Sendable, Hashable {
     let rawJSON: String
 }
 
-private struct RESTRateLimitCandidate: Hashable {
-    let label: String?
-    let window: RESTRateLimitWindow
-    let windowSeconds: Int?
-}
-
 struct DiscoveredService: Identifiable, Hashable {
     let name: String
     let host: String
@@ -561,12 +555,12 @@ final class CodexMobileViewModel: NSObject {
                 ?? String(data: data, encoding: .utf8)
                 ?? "{}"
 
-            let candidates = extractRateLimitCandidates(in: object)
-            let weekly = selectRateLimit(candidates, kind: .weekly)
-            let fiveHour = selectRateLimit(candidates, kind: .fiveHour)
+            let mapped = extractMappedRateLimits(in: object)
+            let weekly = mapped.weekly
+            let fiveHour = mapped.fiveHour
 
             logger.info(
-                "Parsed rate limits payload weekly=\(weekly != nil) fiveHour=\(fiveHour != nil) candidates=\(candidates.count)"
+                "Parsed rate limits payload weekly=\(weekly != nil) fiveHour=\(fiveHour != nil)"
             )
             return RESTRateLimitsSnapshot(
                 weekly: weekly,
@@ -584,170 +578,134 @@ final class CodexMobileViewModel: NSObject {
         case fiveHour
     }
 
-    private func extractRateLimitCandidates(in value: Any, path: [String] = []) -> [RESTRateLimitCandidate] {
-        var result: [RESTRateLimitCandidate] = []
+    private let weeklyKeyAliases: Set<String> = [
+        "weekly", "week", "seven day", "7d", "168h"
+    ]
+    private let fiveHourKeyAliases: Set<String> = [
+        "five hour", "5h", "5 hour", "fivehour", "five hr", "5hr"
+    ]
 
+    private func extractMappedRateLimits(in value: Any) -> (weekly: RESTRateLimitWindow?, fiveHour: RESTRateLimitWindow?) {
         if let dict = value as? [String: Any] {
-            if let parsed = parseRateLimitWindow(from: dict) {
-                let labelFromPath = path.isEmpty ? nil : path.joined(separator: " ")
-                let label = normalizedLabel(from: dict) ?? labelFromPath
-                let seconds = detectWindowSeconds(from: dict, fallbackLabel: label)
-                result.append(
-                    RESTRateLimitCandidate(
-                        label: label,
-                        window: parsed,
-                        windowSeconds: seconds
-                    )
-                )
+            var weekly: RESTRateLimitWindow?
+            var fiveHour: RESTRateLimitWindow?
+
+            if let parsed = parseRateLimitWindow(from: dict),
+               let kind = explicitRateLimitKind(from: dict) {
+                switch kind {
+                case .weekly:
+                    weekly = parsed
+                case .fiveHour:
+                    fiveHour = parsed
+                }
             }
 
-            for (rawKey, child) in dict {
-                let key = normalizeRateLimitKey(rawKey)
-                result.append(contentsOf: extractRateLimitCandidates(in: child, path: path + [key]))
+            if weekly == nil {
+                weekly = mappedWindow(in: dict, aliases: weeklyKeyAliases)
             }
-        } else if let array = value as? [Any] {
+            if fiveHour == nil {
+                fiveHour = mappedWindow(in: dict, aliases: fiveHourKeyAliases)
+            }
+            if weekly != nil && fiveHour != nil {
+                return (weekly, fiveHour)
+            }
+
+            for child in dict.values {
+                let nested = extractMappedRateLimits(in: child)
+                if weekly == nil {
+                    weekly = nested.weekly
+                }
+                if fiveHour == nil {
+                    fiveHour = nested.fiveHour
+                }
+                if weekly != nil && fiveHour != nil {
+                    break
+                }
+            }
+            return (weekly, fiveHour)
+        }
+
+        if let array = value as? [Any] {
+            var weekly: RESTRateLimitWindow?
+            var fiveHour: RESTRateLimitWindow?
             for child in array {
-                result.append(contentsOf: extractRateLimitCandidates(in: child, path: path))
+                let nested = extractMappedRateLimits(in: child)
+                if weekly == nil {
+                    weekly = nested.weekly
+                }
+                if fiveHour == nil {
+                    fiveHour = nested.fiveHour
+                }
+                if weekly != nil && fiveHour != nil {
+                    break
+                }
             }
+            return (weekly, fiveHour)
         }
 
-        return result
+        return (nil, nil)
     }
 
-    private func selectRateLimit(_ candidates: [RESTRateLimitCandidate], kind: RateLimitKind) -> RESTRateLimitWindow? {
-        let scored = candidates.map { candidate in
-            (candidate: candidate, score: score(candidate, kind: kind))
-        }
-        if let best = scored
-            .filter({ $0.score > 0 })
-            .sorted(by: { lhs, rhs in lhs.score > rhs.score })
-            .first {
-            return best.candidate.window
-        }
-
-        let targetSeconds = (kind == .fiveHour) ? 18_000 : 604_800
-        let tolerance = (kind == .fiveHour) ? 2_400 : 86_400
-        let byDuration = candidates
-            .compactMap { candidate -> (candidate: RESTRateLimitCandidate, delta: Int)? in
-                guard let seconds = candidate.windowSeconds else { return nil }
-                return (candidate, abs(seconds - targetSeconds))
-            }
-            .filter { $0.delta <= tolerance }
-            .sorted(by: { lhs, rhs in lhs.delta < rhs.delta })
-            .first
-
-        return byDuration?.candidate.window
-    }
-
-    private func score(_ candidate: RESTRateLimitCandidate, kind: RateLimitKind) -> Int {
-        var score = 0
-        let label = candidate.label ?? ""
-        let weeklyTokens = ["weekly", "week", "7d", "7 day", "seven day", "168h", "604800"]
-        let fiveHourTokens = ["5h", "5 h", "5hr", "5 hrs", "5 hour", "5hour", "5hours", "five hour", "fivehour", "18000"]
-        let tokens = (kind == .weekly) ? weeklyTokens : fiveHourTokens
-
-        if tokens.contains(where: { label.contains($0) }) {
-            score += 100
-        }
-
-        if let seconds = candidate.windowSeconds {
-            switch kind {
-            case .fiveHour:
-                score += max(0, 80 - abs(seconds - 18_000) / 60)
-            case .weekly:
-                score += max(0, 80 - abs(seconds - 604_800) / 3_600)
+    private func mappedWindow(in dict: [String: Any], aliases: Set<String>) -> RESTRateLimitWindow? {
+        for (rawKey, child) in dict {
+            let key = normalizeRateLimitKey(rawKey)
+            guard matchesMappedKey(key, aliases: aliases) else { continue }
+            if let parsed = parseRateLimitWindowValue(child) {
+                return parsed
             }
         }
-
-        if candidate.window.used != nil || candidate.window.limit != nil || candidate.window.remaining != nil {
-            score += 10
-        }
-
-        return score
-    }
-
-    private func detectWindowSeconds(from dict: [String: Any], fallbackLabel: String?) -> Int? {
-        let directKeys = [
-            "windowSeconds", "window_seconds",
-            "periodSeconds", "period_seconds",
-            "intervalSeconds", "interval_seconds",
-            "durationSeconds", "duration_seconds",
-            "resetInSeconds", "reset_in_seconds"
-        ]
-        if let direct = firstInt(in: dict, keys: directKeys), direct > 0 {
-            return direct
-        }
-
-        let minuteKeys = [
-            "windowDurationMinutes", "window_duration_minutes",
-            "durationMinutes", "duration_minutes",
-            "periodMinutes", "period_minutes",
-            "intervalMinutes", "interval_minutes"
-        ]
-        if let minutes = firstInt(in: dict, keys: minuteKeys), minutes > 0 {
-            return minutes * 60
-        }
-
-        let hourKeys = [
-            "windowDurationHours", "window_duration_hours",
-            "durationHours", "duration_hours",
-            "periodHours", "period_hours",
-            "intervalHours", "interval_hours"
-        ]
-        if let hours = firstInt(in: dict, keys: hourKeys), hours > 0 {
-            return hours * 3_600
-        }
-
-        let millisecondKeys = [
-            "windowDurationMs", "window_duration_ms",
-            "durationMs", "duration_ms",
-            "periodMs", "period_ms",
-            "intervalMs", "interval_ms"
-        ]
-        if let milliseconds = firstInt(in: dict, keys: millisecondKeys), milliseconds > 0 {
-            return milliseconds / 1_000
-        }
-
-        let durationKeys = ["window", "period", "interval", "duration", "name", "id", "type"]
-        if let raw = firstString(in: dict, keys: durationKeys),
-           let seconds = parseDurationSeconds(from: raw) {
-            return seconds
-        }
-
-        if let fallbackLabel,
-           let seconds = parseDurationSeconds(from: fallbackLabel) {
-            return seconds
-        }
-
         return nil
     }
 
-    private func parseDurationSeconds(from rawValue: String) -> Int? {
-        let value = normalizeRateLimitKey(rawValue)
-        if value.contains("weekly") || value.contains("week") {
-            return 604_800
+    private func parseRateLimitWindowValue(_ value: Any) -> RESTRateLimitWindow? {
+        if let dict = value as? [String: Any] {
+            return parseRateLimitWindow(from: dict)
         }
-        if value.contains("five hour") || value.contains("5 hour") || value.contains("5h") || value.contains("5hr") {
-            return 18_000
+        return nil
+    }
+
+    private func matchesMappedKey(_ key: String, aliases: Set<String>) -> Bool {
+        if aliases.contains(key) {
+            return true
+        }
+        let compact = key.replacingOccurrences(of: " ", with: "")
+        for alias in aliases {
+            let aliasCompact = alias.replacingOccurrences(of: " ", with: "")
+            if compact == aliasCompact {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func explicitRateLimitKind(from dict: [String: Any]) -> RateLimitKind? {
+        let minuteKeys = [
+            "windowDurationMins", "window_duration_mins",
+            "windowDurationMinutes", "window_duration_minutes",
+            "durationMins", "duration_mins",
+            "durationMinutes", "duration_minutes",
+            "periodMins", "period_mins",
+            "intervalMins", "interval_mins"
+        ]
+        if let minutes = firstInt(in: dict, keys: minuteKeys) {
+            if minutes == 300 {
+                return .fiveHour
+            }
+            if minutes == 10_080 {
+                return .weekly
+            }
         }
 
-        let compact = value.replacingOccurrences(of: " ", with: "")
-        if compact.hasPrefix("pt"), compact.hasSuffix("h"),
-           let hours = Int(compact.dropFirst(2).dropLast()) {
-            return hours * 3_600
-        }
-        if compact.hasPrefix("p"), compact.hasSuffix("d"),
-           let days = Int(compact.dropFirst().dropLast()) {
-            return days * 86_400
-        }
-        if compact.hasSuffix("h"), let hours = Int(compact.dropLast()) {
-            return hours * 3_600
-        }
-        if compact.hasSuffix("d"), let days = Int(compact.dropLast()) {
-            return days * 86_400
-        }
-        if compact.hasSuffix("s"), let seconds = Int(compact.dropLast()) {
-            return seconds
+        let labelKeys = ["name", "window", "interval", "kind", "id", "type"]
+        for key in labelKeys {
+            guard let rawValue = dict[key] as? String, !rawValue.isEmpty else { continue }
+            let normalized = normalizeRateLimitKey(rawValue)
+            if matchesMappedKey(normalized, aliases: weeklyKeyAliases) {
+                return .weekly
+            }
+            if matchesMappedKey(normalized, aliases: fiveHourKeyAliases) {
+                return .fiveHour
+            }
         }
         return nil
     }
@@ -842,16 +800,6 @@ final class CodexMobileViewModel: NSObject {
         for key in keys {
             if let value = dict[key] as? String, !value.isEmpty {
                 return value
-            }
-        }
-        return nil
-    }
-
-    private func normalizedLabel(from dict: [String: Any]) -> String? {
-        let keys = ["name", "window", "interval", "kind", "id", "type"]
-        for key in keys {
-            if let value = dict[key] as? String, !value.isEmpty {
-                return normalizeRateLimitKey(value)
             }
         }
         return nil
