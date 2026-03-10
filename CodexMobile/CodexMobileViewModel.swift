@@ -115,6 +115,13 @@ struct SessionThread: Decodable, Identifiable, Hashable {
     }
 }
 
+struct ConversationTurn: Identifiable, Hashable, Sendable {
+    let id: String
+    let role: String
+    let text: String
+    let timestamp: String?
+}
+
 struct ProjectSummary: Identifiable, Hashable {
     let cwd: String
     let threadCount: Int
@@ -164,6 +171,9 @@ final class CodexMobileViewModel: NSObject {
     private(set) var rateLimitsSnapshot: RESTRateLimitsSnapshot?
     private(set) var threadListStatus: String = "Not checked"
     private(set) var threads: [SessionThread] = []
+    private(set) var threadConversations: [String: [ConversationTurn]] = [:]
+    private(set) var threadConversationStatus: [String: String] = [:]
+    private(set) var sendingThreadIDs: Set<String> = []
     private(set) var resumedThreadID: String?
     private(set) var connectedEndpoint: String?
     private(set) var hostAttempts: [ThreadListCheckAttempt] = []
@@ -172,6 +182,8 @@ final class CodexMobileViewModel: NSObject {
     @ObservationIgnored private let browser = NetServiceBrowser()
     @ObservationIgnored private var netServices: [NetService] = []
     @ObservationIgnored private var autoConnectTask: Task<Void, Never>?
+    @ObservationIgnored private let itemEventStreamService = ItemEventStreamService()
+    @ObservationIgnored private var debugItemStreamTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -180,6 +192,10 @@ final class CodexMobileViewModel: NSObject {
 
     deinit {
         autoConnectTask?.cancel()
+        debugItemStreamTask?.cancel()
+        Task {
+            await itemEventStreamService.stop()
+        }
         browser.stop()
     }
 
@@ -229,6 +245,7 @@ final class CodexMobileViewModel: NSObject {
             "initialize",
             "initialized",
             "thread/list",
+            "thread/read",
             "thread/resume"
         ]
     }
@@ -273,6 +290,10 @@ final class CodexMobileViewModel: NSObject {
     func startDiscovery() {
         logger.info("Starting Bonjour discovery for service type _codexmobile._tcp.")
         autoConnectTask?.cancel()
+        debugItemStreamTask?.cancel()
+        Task {
+            await itemEventStreamService.stop()
+        }
         services = []
         selectedServiceID = nil
         netServices = []
@@ -290,6 +311,9 @@ final class CodexMobileViewModel: NSObject {
         hostAttempts = []
         selectedProjectCWD = nil
         selectedThreadID = nil
+        threadConversations = [:]
+        threadConversationStatus = [:]
+        sendingThreadIDs = []
         appendDiagnostic("Searching _codexmobile._tcp. on local.")
     }
 
@@ -503,11 +527,179 @@ final class CodexMobileViewModel: NSObject {
         normalizeSelectionState()
     }
 
+    func conversationTurns(for threadID: String) -> [ConversationTurn] {
+        threadConversations[threadID] ?? []
+    }
+
+    func conversationStatus(for threadID: String) -> String {
+        threadConversationStatus[threadID] ?? "Not loaded"
+    }
+
+    func isSendingMessage(for threadID: String) -> Bool {
+        sendingThreadIDs.contains(threadID)
+    }
+
+    func appendLocalUserMessage(_ text: String, for threadID: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return
+        }
+
+        var turns = threadConversations[threadID] ?? []
+        turns.append(
+            ConversationTurn(
+                id: "\(threadID)-local-\(UUID().uuidString)",
+                role: "user",
+                text: trimmed,
+                timestamp: ISO8601DateFormatter().string(from: Date())
+            )
+        )
+        threadConversations[threadID] = turns
+        appendDiagnostic("local message appended: \(threadID.prefix(6))")
+    }
+
+    func sendMessage(_ text: String, for threadID: String) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return
+        }
+        guard let service = selectedService else {
+            threadConversationStatus[threadID] = "No service selected"
+            throw NSError(
+                domain: "CodexMobile",
+                code: 40,
+                userInfo: [NSLocalizedDescriptionKey: "No service selected"]
+            )
+        }
+
+        sendingThreadIDs.insert(threadID)
+        defer {
+            sendingThreadIDs.remove(threadID)
+        }
+
+        appendLocalUserMessage(trimmed, for: threadID)
+        threadConversationStatus[threadID] = "Sending"
+        debugItemStreamTask?.cancel()
+        await itemEventStreamService.stop()
+
+        let hosts = wsHostCandidates(for: service)
+        let ports = wsPortCandidates(for: service)
+        var lastError: Error?
+
+        for wsPort in ports {
+            do {
+                try await CodexThreadListChecker.sendMessage(
+                    hosts: hosts,
+                    port: wsPort,
+                    threadID: threadID,
+                    message: trimmed,
+                    timeout: 45
+                ) { @Sendable [weak self] turns in
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.threadConversations[threadID] = turns
+                        self.threadConversationStatus[threadID] = "Streaming"
+                    }
+                }
+
+                threadConversationStatus[threadID] = "Updated"
+                appendDiagnostic("message send ok: \(threadID.prefix(6))")
+                return
+            } catch {
+                lastError = error
+            }
+        }
+
+        let error = lastError ?? NSError(
+            domain: "CodexMobile",
+            code: 42,
+            userInfo: [NSLocalizedDescriptionKey: "All WS ports failed while sending message"]
+        )
+        threadConversationStatus[threadID] = "Failed (\(error.localizedDescription))"
+        throw error
+    }
+
+    func loadConversation(for threadID: String, forceReload: Bool = false) async {
+        if !forceReload, let cached = threadConversations[threadID], !cached.isEmpty {
+            return
+        }
+        guard let service = selectedService else {
+            threadConversationStatus[threadID] = "No service selected"
+            return
+        }
+
+        threadConversationStatus[threadID] = "Loading"
+        let hosts = wsHostCandidates(for: service)
+        let ports = wsPortCandidates(for: service)
+        var lastError: Error?
+
+        for wsPort in ports {
+            do {
+                let turns = try await CodexThreadListChecker.loadConversation(
+                    hosts: hosts,
+                    port: wsPort,
+                    threadID: threadID,
+                    clientName: "CodexMobile",
+                    timeout: 8
+                )
+                threadConversations[threadID] = turns
+                threadConversationStatus[threadID] = "Loaded (\(turns.count) turns)"
+                appendDiagnostic("conversation load ok: \(threadID.prefix(6)) turns=\(turns.count)")
+                return
+            } catch {
+                lastError = error
+            }
+        }
+
+        let message = lastError?.localizedDescription ?? "All WS ports failed while loading conversation"
+        threadConversationStatus[threadID] = "Failed (\(message))"
+        appendDiagnostic("conversation load failed: \(threadID.prefix(6)) \(message)")
+    }
+
     private func appendDiagnostic(_ line: String) {
         logger.debug("Diagnostic: \(line, privacy: .public)")
         diagnostics.append(line)
         if diagnostics.count > 8 {
             diagnostics.removeFirst(diagnostics.count - 8)
+        }
+    }
+
+    private func startDebugItemStream(host: String, port: Int, threadID: String) async {
+        debugItemStreamTask?.cancel()
+        await itemEventStreamService.stop()
+        appendDiagnostic("debug stream start: \(host):\(port)")
+
+        let stream = await itemEventStreamService.openStream(
+            urlString: host,
+            port: port
+        )
+        debugItemStreamTask = Task { [weak self] in
+            do {
+                for try await event in stream {
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.appendDiagnostic(
+                            "debug stream event: \(self.debugLabel(for: event, expectedThreadID: threadID))"
+                        )
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.appendDiagnostic("debug stream failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func debugLabel(for event: ItemStreamEvent, expectedThreadID: String) -> String {
+        switch event {
+        case .itemStarted(let payload):
+            return "item/started id=\(payload.itemID) thread=\(payload.threadID ?? "nil") expected=\(expectedThreadID)"
+        case .itemCompleted(let payload):
+            return "item/completed id=\(payload.itemID) thread=\(payload.threadID ?? "nil") expected=\(expectedThreadID)"
+        case .agentMessageDelta(let payload):
+            return "item/agentMessage/delta id=\(payload.itemID) chars=\(payload.delta.count) thread=\(payload.threadID ?? "nil") expected=\(expectedThreadID)"
         }
     }
 
@@ -860,6 +1052,11 @@ final class CodexMobileViewModel: NSObject {
         if selectedThreadID == nil {
             selectedThreadID = filteredThreads.first?.id
         }
+
+        let validIDs = Set(threads.map(\.id))
+        threadConversations = threadConversations.filter { validIDs.contains($0.key) }
+        threadConversationStatus = threadConversationStatus.filter { validIDs.contains($0.key) }
+        sendingThreadIDs = sendingThreadIDs.filter(validIDs.contains)
     }
 
     private func hostCandidates(for service: DiscoveredService) -> [String] {
@@ -890,7 +1087,15 @@ final class CodexMobileViewModel: NSObject {
     }
 
     private func wsPortCandidates(for service: DiscoveredService) -> [Int] {
-        service.port > 0 ? [service.port] : []
+        let candidates = [service.port, 8787]
+        var result: [Int] = []
+        var seen = Set<Int>()
+        for port in candidates where port > 0 {
+            guard !seen.contains(port) else { continue }
+            seen.insert(port)
+            result.append(port)
+        }
+        return result
     }
 
     private func restPortCandidates(for service: DiscoveredService) -> [Int] {

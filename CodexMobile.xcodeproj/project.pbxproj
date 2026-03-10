@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		4B1000012F60000000AAA001 /* CodexConnectionKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B1000022F60000000AAA001 /* CodexConnectionKit */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		4A55C8822F49F08A002FA679 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -52,6 +56,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4B1000012F60000000AAA001 /* CodexConnectionKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -103,6 +108,7 @@
 			);
 			name = CodexMobile;
 			packageProductDependencies = (
+				4B1000022F60000000AAA001 /* CodexConnectionKit */,
 			);
 			productName = CodexMobile;
 			productReference = 4A55C8742F49F089002FA679 /* CodexMobile.app */;
@@ -159,6 +165,9 @@
 			);
 			mainGroup = 4A55C86B2F49F089002FA679;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4A55C8752F49F089002FA679 /* Products */;
 			projectDirPath = "";
@@ -211,6 +220,13 @@
 			targetProxy = 4A55C8822F49F08A002FA679 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/CodexConnectionKit;
+		};
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCBuildConfiguration section */
 		4A55C8932F49F08A002FA679 /* Debug */ = {
@@ -451,6 +467,14 @@
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		4B1000022F60000000AAA001 /* CodexConnectionKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */;
+			productName = CodexConnectionKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCConfigurationList section */
 		4A55C86F2F49F089002FA679 /* Build configuration list for PBXProject "CodexMobile" */ = {

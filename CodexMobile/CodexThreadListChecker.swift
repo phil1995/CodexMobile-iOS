@@ -1,5 +1,5 @@
+import CodexConnectionKit
 import Foundation
-import Network
 import OSLog
 
 struct ThreadListCheckAttempt: Sendable, Hashable {
@@ -18,12 +18,15 @@ struct ThreadListCheckResult: Sendable {
 
 enum ThreadListCheckError: Error, LocalizedError {
     case noHosts
+    case websocketTemporarilyDisabled
     case allHostsFailed([ThreadListCheckAttempt])
 
     var errorDescription: String? {
         switch self {
         case .noHosts:
             return "No hosts provided"
+        case .websocketTemporarilyDisabled:
+            return "WebSocket interactions are temporarily disabled"
         case .allHostsFailed(let attempts):
             let detail = attempts.map { "\($0.host):\($0.port): \($0.status)" }.joined(separator: "; ")
             return "All hosts failed: \(detail)"
@@ -50,16 +53,11 @@ enum CodexThreadListChecker {
             throw ThreadListCheckError.noHosts
         }
 
-        let hostList = normalizedHosts.joined(separator: ",")
-        logger.info(
-            "Thread/list check start port=\(port) hosts=\(hostList, privacy: .public) timeout=\(timeout, privacy: .public)"
-        )
-
         var attempts: [ThreadListCheckAttempt] = []
+
         for host in normalizedHosts {
             do {
-                logger.info("Trying host=\(host, privacy: .public) port=\(port)")
-                let baseResult = try await runOnSingleHost(
+                let result = try await runOnSingleHost(
                     host: host,
                     port: port,
                     clientName: clientName,
@@ -67,27 +65,92 @@ enum CodexThreadListChecker {
                     timeout: timeout
                 )
                 attempts.append(ThreadListCheckAttempt(host: host, port: port, status: "ok"))
-                let resumedLabel = baseResult.resumedThreadID ?? "none"
-                logger.info(
-                    "Host succeeded host=\(host, privacy: .public) threads=\(baseResult.threads.count) resumed=\(resumedLabel, privacy: .public)"
-                )
                 return ThreadListCheckResult(
-                    connectedHost: baseResult.connectedHost,
-                    port: baseResult.port,
-                    threads: baseResult.threads,
-                    resumedThreadID: baseResult.resumedThreadID,
+                    connectedHost: result.connectedHost,
+                    port: result.port,
+                    threads: result.threads,
+                    resumedThreadID: result.resumedThreadID,
                     attempts: attempts
                 )
             } catch {
-                logger.error(
-                    "Host failed host=\(host, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
-                )
                 attempts.append(ThreadListCheckAttempt(host: host, port: port, status: "failed: \(error.localizedDescription)"))
             }
         }
 
-        logger.error("All hosts failed for port=\(port)")
         throw ThreadListCheckError.allHostsFailed(attempts)
+    }
+
+    static func loadConversation(
+        hosts: [String],
+        port: Int,
+        threadID: String,
+        clientName: String = "CodexMobile",
+        timeout: TimeInterval = 6
+    ) async throws -> [ConversationTurn] {
+        let normalizedHosts = deduplicate(hosts)
+        guard !normalizedHosts.isEmpty else {
+            throw ThreadListCheckError.noHosts
+        }
+
+        var lastError: Error?
+        for host in normalizedHosts {
+            do {
+                return try await loadConversationOnSingleHost(
+                    host: host,
+                    port: port,
+                    threadID: threadID,
+                    clientName: clientName,
+                    timeout: timeout
+                )
+            } catch {
+                lastError = error
+            }
+        }
+
+        throw lastError ?? NSError(
+            domain: "CodexThreadListChecker",
+            code: 18,
+            userInfo: [NSLocalizedDescriptionKey: "All hosts failed while loading conversation"]
+        )
+    }
+
+    static func sendMessage(
+        hosts: [String],
+        port: Int,
+        threadID: String,
+        message: String,
+        clientName: String = "CodexMobile",
+        timeout: TimeInterval = 45,
+        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)? = nil
+    ) async throws {
+        let normalizedHosts = deduplicate(hosts)
+        guard !normalizedHosts.isEmpty else {
+            throw ThreadListCheckError.noHosts
+        }
+
+        var lastError: Error?
+        for host in normalizedHosts {
+            do {
+                try await sendMessageOnSingleHost(
+                    host: host,
+                    port: port,
+                    threadID: threadID,
+                    message: message,
+                    clientName: clientName,
+                    timeout: timeout,
+                    onUpdate: onUpdate
+                )
+                return
+            } catch {
+                lastError = error
+            }
+        }
+
+        throw lastError ?? NSError(
+            domain: "CodexThreadListChecker",
+            code: 20,
+            userInfo: [NSLocalizedDescriptionKey: "All hosts failed while sending message"]
+        )
     }
 
     private static func runOnSingleHost(
@@ -97,373 +160,210 @@ enum CodexThreadListChecker {
         resumeFirstThread: Bool,
         timeout: TimeInterval
     ) async throws -> ThreadListCheckResult {
-        let endpointHost = wsURLHostLiteral(from: host)
-        let wsURLString = "ws://\(endpointHost):\(port)/"
-        guard let wsURL = URL(string: wsURLString) else {
-            throw NSError(
-                domain: "CodexThreadListChecker",
-                code: 10,
-                userInfo: [NSLocalizedDescriptionKey: "Invalid WS URL for \(host):\(port)"]
+        do {
+            let endpoint = CodexWebSocketEndpoint(host: host, port: port)
+            let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
+            defer {
+                Task {
+                    await client.close()
+                }
+            }
+
+            try await performHandshake(
+                clientName: clientName,
+                clientVersion: "0.1.0",
+                using: client
             )
-        }
-        let endpoint = NWEndpoint.url(wsURL)
-        logger.info("Opening WebSocket \(wsURLString, privacy: .public)")
 
-        let resultBox = ResultBox()
-        try await withNetworkConnection(to: endpoint, using: {
-            WebSocket {
-                TCP()
-            }
-            .autoReplyPing(true)
-        }) { connection in
-            connection.onStateUpdate { _, newState in
-                logger.debug("WS state update: \(String(describing: newState), privacy: .public)")
+            let threads = try await requestThreadList(using: client)
+            var resumedThreadID: String?
+
+            if resumeFirstThread, let firstID = threads.first?.id {
+                try await requestThreadResume(threadID: firstID, using: client)
+                resumedThreadID = firstID
             }
 
-            do {
-                let result = try await runRPC(
-                    on: connection,
-                    host: host,
-                    port: port,
-                    clientName: clientName,
-                    resumeFirstThread: resumeFirstThread,
-                    timeout: timeout
-                )
-                await resultBox.set(result)
-            } catch {
-                throw error
-            }
-        }
-
-        guard let result = await resultBox.get() else {
-            throw NSError(
-                domain: "CodexThreadListChecker",
-                code: 17,
-                userInfo: [NSLocalizedDescriptionKey: "No result from network connection handler"]
+            return ThreadListCheckResult(
+                connectedHost: host,
+                port: port,
+                threads: threads,
+                resumedThreadID: resumedThreadID,
+                attempts: []
             )
+        } catch {
+            throw wrappedError(host: host, stage: "thread/list", underlying: error)
         }
-        return result
     }
 
-    private static func runRPC(
-        on connection: NetworkConnection<WebSocket>,
+    private static func requestThreadList(
+        using client: CodexWebSocketRPCClient
+    ) async throws -> [SessionThread] {
+        let threads = try await client.listThreads(limit: 50, archived: false, sortKey: "updated_at")
+        return threads.map {
+            SessionThread(
+                id: $0.id,
+                title: $0.title,
+                preview: $0.preview,
+                cwd: $0.cwd,
+                updatedAt: $0.updatedAt
+            )
+        }
+    }
+
+    private static func requestThreadResume(
+        threadID: String,
+        using client: CodexWebSocketRPCClient
+    ) async throws {
+        try await client.resumeThread(threadID: threadID)
+    }
+
+    private static func loadConversationOnSingleHost(
         host: String,
         port: Int,
+        threadID: String,
         clientName: String,
-        resumeFirstThread: Bool,
         timeout: TimeInterval
-    ) async throws -> ThreadListCheckResult {
-        do {
-            try await send(connection, json: [
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": [
-                    "clientInfo": [
-                        "name": clientName,
-                        "version": "0.1.0"
-                    ]
-                ]
-            ])
-            logger.debug("Sent initialize request id=1")
-        } catch {
-            throw wrappedError(host: host, stage: "initialize/send", underlying: error)
-        }
-
-        do {
-            _ = try await waitForResponse(connection, expectedID: 1, timeout: timeout)
-            logger.debug("Received initialize response id=1")
-        } catch {
-            throw wrappedError(host: host, stage: "initialize/receive", underlying: error)
-        }
-
-        do {
-            try await send(connection, json: [
-                "jsonrpc": "2.0",
-                "method": "initialized"
-            ])
-            logger.debug("Sent initialized notification")
-        } catch {
-            throw wrappedError(host: host, stage: "initialized/send", underlying: error)
-        }
-
-        do {
-            try await send(connection, json: [
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "thread/list",
-                "params": [
-                    "archived": false,
-                    "sortKey": "updated_at",
-                    "limit": 50
-                ]
-            ])
-            logger.debug("Sent thread/list request id=2")
-        } catch {
-            throw wrappedError(host: host, stage: "thread/list/send", underlying: error)
-        }
-
-        let listPayload: [String: Any]
-        do {
-            listPayload = try await waitForResponse(connection, expectedID: 2, timeout: timeout)
-        } catch {
-            throw wrappedError(host: host, stage: "thread/list/receive", underlying: error)
-        }
-
-        let threads = try parseThreadList(from: listPayload)
-        logger.info("Parsed thread/list response threads=\(threads.count)")
-
-        var resumedThreadID: String?
-        if resumeFirstThread, let firstID = threads.first?.id {
-            do {
-                try await send(connection, json: [
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "thread/resume",
-                    "params": [
-                        "threadId": firstID
-                    ]
-                ])
-                logger.debug("Sent thread/resume request id=3 threadId=\(firstID, privacy: .public)")
-            } catch {
-                throw wrappedError(host: host, stage: "thread/resume/send", underlying: error)
+    ) async throws -> [ConversationTurn] {
+        let endpoint = CodexWebSocketEndpoint(host: host, port: port)
+        let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
+        defer {
+            Task {
+                await client.close()
             }
-
-            do {
-                _ = try await waitForResponse(connection, expectedID: 3, timeout: timeout)
-                resumedThreadID = firstID
-                logger.info("thread/resume confirmed threadId=\(firstID, privacy: .public)")
-            } catch {
-                throw wrappedError(host: host, stage: "thread/resume/receive", underlying: error)
-            }
-        } else if resumeFirstThread {
-            logger.info("thread/resume skipped because thread/list was empty")
         }
 
-        return ThreadListCheckResult(
-            connectedHost: host,
-            port: port,
-            threads: threads,
-            resumedThreadID: resumedThreadID,
-            attempts: []
+        try await performHandshake(
+            clientName: clientName,
+            clientVersion: "0.1.0",
+            using: client
         )
-    }
 
-    private static func send(
-        _ connection: NetworkConnection<WebSocket>,
-        json: [String: Any]
-    ) async throws {
-        let payload = try JSONSerialization.data(withJSONObject: json)
-        guard let text = String(data: payload, encoding: .utf8) else {
-            logger.error("Failed to encode JSON-RPC payload to UTF-8")
-            throw NSError(
-                domain: "CodexThreadListChecker",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to encode payload"]
+        let turns = try await client.readConversation(threadID: threadID)
+        return turns.map {
+            ConversationTurn(
+                id: $0.id,
+                role: $0.role,
+                text: $0.text,
+                timestamp: $0.timestamp
             )
         }
-        if let method = json["method"] as? String {
-            logger.debug("Sending RPC method=\(method, privacy: .public)")
-        }
-        try await connection.send(text)
     }
 
-    private static func waitForResponse(
-        _ connection: NetworkConnection<WebSocket>,
-        expectedID: Int,
-        timeout: TimeInterval
-    ) async throws -> [String: Any] {
-        struct ReceiveChunk: Sendable {
-            let data: Data
-            let isComplete: Bool
+    private static func sendMessageOnSingleHost(
+        host: String,
+        port: Int,
+        threadID: String,
+        message: String,
+        clientName: String,
+        timeout: TimeInterval,
+        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)?
+    ) async throws {
+        let endpoint = CodexWebSocketEndpoint(host: host, port: port)
+        let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
+        defer {
+            Task {
+                await client.close()
+            }
         }
 
-        let deadline = Date().addingTimeInterval(timeout)
-        var frameBuffer = Data()
+        try await performHandshake(
+            clientName: clientName,
+            clientVersion: "0.1.0",
+            using: client
+        )
+        let initialTurns = try await loadConversationOnSingleHost(
+            host: host,
+            port: port,
+            threadID: threadID,
+            clientName: clientName,
+            timeout: timeout
+        )
+        let accumulator = ConversationTurnAccumulator(initialTurns: initialTurns)
+        let lifecycle = SendLifecycleTracker()
+
+        try await client.sendUserMessage(
+            threadID: threadID,
+            message: message,
+            timeout: timeout
+        ) { event in
+            guard case .agentMessageDelta(let payload) = event else {
+                return
+            }
+
+            let currentTurns = await accumulator.applyDelta(
+                itemID: payload.itemID,
+                delta: payload.delta
+            )
+
+            if let onUpdate {
+                await onUpdate(currentTurns)
+            }
+        } onThreadEvent: { event in
+            await lifecycle.record(event)
+        }
+
+        let finalTurns = try await waitForServerConversationAfterSend(
+            client: client,
+            threadID: threadID,
+            initialTurns: initialTurns,
+            timeout: timeout,
+            lifecycle: lifecycle,
+            onUpdate: onUpdate
+        )
+        await accumulator.replace(with: finalTurns)
+        if let onUpdate {
+            await onUpdate(finalTurns)
+        }
+    }
+
+    private static func waitForServerConversationAfterSend(
+        client: CodexWebSocketRPCClient,
+        threadID: String,
+        initialTurns: [ConversationTurn],
+        timeout: TimeInterval,
+        lifecycle: SendLifecycleTracker,
+        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)?
+    ) async throws -> [ConversationTurn] {
+        let deadline = Date().addingTimeInterval(max(8, timeout))
+        var latestTurns: [ConversationTurn] = initialTurns
 
         while Date() < deadline {
-            let remaining = max(0.2, deadline.timeIntervalSinceNow)
-            let chunk = try await withThrowingTaskGroup(of: ReceiveChunk.self) { group in
-                group.addTask {
-                    let message = try await connection.receive()
-                    switch message.metadata.opcode {
-                    case .text:
-                        break
-                    case .close:
-                        throw NSError(
-                            domain: "CodexThreadListChecker",
-                            code: 16,
-                            userInfo: [NSLocalizedDescriptionKey: "WebSocket close frame"]
-                        )
-                    default:
-                        let opcode = String(describing: message.metadata.opcode)
-                        logger.debug("Skipping non-text opcode=\(opcode, privacy: .public)")
-                        return ReceiveChunk(
-                            data: Data(),
-                            isComplete: message.metadata.isComplete
-                        )
-                    }
-                    logger.debug("Received frame bytes=\(message.content.count) complete=\(message.metadata.isComplete)")
-                    return ReceiveChunk(
-                        data: message.content,
-                        isComplete: message.metadata.isComplete
-                    )
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(remaining))
-                    throw NSError(
-                        domain: "CodexThreadListChecker",
-                        code: 13,
-                        userInfo: [NSLocalizedDescriptionKey: "Operation timed out"]
-                    )
-                }
+            let turns = try await client.readConversation(threadID: threadID).map {
+                ConversationTurn(
+                    id: $0.id,
+                    role: $0.role,
+                    text: $0.text,
+                    timestamp: $0.timestamp
+                )
+            }
+            latestTurns = turns
 
-                guard let result = try await group.next() else {
-                    throw NSError(
-                        domain: "CodexThreadListChecker",
-                        code: 14,
-                        userInfo: [NSLocalizedDescriptionKey: "No result from timeout operation"]
-                    )
-                }
-                group.cancelAll()
-                return result
+            if let onUpdate {
+                await onUpdate(turns)
             }
 
-            if !chunk.data.isEmpty {
-                frameBuffer.append(chunk.data)
-            }
-            if !chunk.isComplete {
-                continue
-            }
-            let text = String(data: frameBuffer, encoding: .utf8) ?? ""
-            guard !text.isEmpty else {
-                frameBuffer.removeAll(keepingCapacity: true)
-                continue
+            if turns != initialTurns, await lifecycle.didObserveCompletion {
+                return turns
             }
 
-            let payloads = extractPayloadObjects(from: text)
-            guard !payloads.isEmpty else {
-                logger.debug("Received non-JSON or empty WebSocket frame while waiting for id=\(expectedID)")
-                frameBuffer.removeAll(keepingCapacity: true)
-                continue
-            }
-            frameBuffer.removeAll(keepingCapacity: true)
-
-            for payload in payloads {
-                guard let idValue = payload["id"] else {
-                    if let errorObject = payload["error"] as? [String: Any],
-                       let message = errorObject["message"] as? String {
-                        logger.error("RPC payload without id contained error=\(message, privacy: .public)")
-                    }
-                    continue
-                }
-
-                if matchesExpectedID(idValue, expectedID: expectedID) {
-                    try throwIfRPCError(payload)
-                    logger.debug("Matched RPC response id=\(expectedID)")
-                    return payload
-                }
-            }
+            try await Task.sleep(for: .seconds(1))
         }
 
-        logger.error("Timed out waiting for RPC response id=\(expectedID) timeout=\(timeout, privacy: .public)")
-        throw NSError(
-            domain: "CodexThreadListChecker",
-            code: 3,
-            userInfo: [NSLocalizedDescriptionKey: "Response timeout for id \(expectedID)"]
-        )
+        return latestTurns
     }
 
-    private static func throwIfRPCError(_ payload: [String: Any]) throws {
-        guard let errorObject = payload["error"] as? [String: Any],
-              let message = errorObject["message"] as? String else {
-            return
-        }
-        logger.error("RPC error response message=\(message, privacy: .public)")
-        throw NSError(
-            domain: "CodexThreadListChecker",
-            code: 4,
-            userInfo: [NSLocalizedDescriptionKey: message]
-        )
-    }
-
-    private static func matchesExpectedID(_ value: Any, expectedID: Int) -> Bool {
-        if let id = value as? Int {
-            return id == expectedID
-        }
-        if let id = value as? NSNumber {
-            return id.intValue == expectedID
-        }
-        if let id = value as? String, let intID = Int(id) {
-            return intID == expectedID
-        }
-        return false
-    }
-
-    private static func extractPayloadObjects(from text: String) -> [[String: Any]] {
-        if let data = text.data(using: .utf8),
-           let object = try? JSONSerialization.jsonObject(with: data) {
-            if let dict = object as? [String: Any] {
-                return [dict]
-            }
-            if let array = object as? [[String: Any]] {
-                return array
-            }
-        }
-
-        var result: [[String: Any]] = []
-        for line in text.split(separator: "\n") {
-            let trimmed = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { continue }
-            if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                result.append(dict)
-            }
-        }
-        return result
-    }
-
-    private static func parseThreadList(from payload: [String: Any]) throws -> [SessionThread] {
-        guard let result = payload["result"] as? [String: Any],
-              let data = result["data"] else {
-            logger.error("Invalid thread/list response payload: missing result.data")
-            throw NSError(
-                domain: "CodexThreadListChecker",
-                code: 5,
-                userInfo: [NSLocalizedDescriptionKey: "Invalid thread/list payload"]
-            )
-        }
-
-        let raw = try JSONSerialization.data(withJSONObject: data)
-        return try JSONDecoder().decode([SessionThread].self, from: raw)
-    }
-
-    private static func deduplicate(_ values: [String]) -> [String] {
-        var result: [String] = []
+    private static func deduplicate(_ hosts: [String]) -> [String] {
         var seen = Set<String>()
-
-        for rawValue in values {
-            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else { continue }
-            let key = value.lowercased()
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-            result.append(value)
+        var result: [String] = []
+        for host in hosts {
+            let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seen.contains(trimmed) else {
+                continue
+            }
+            seen.insert(trimmed)
+            result.append(trimmed)
         }
-
         return result
-    }
-
-    private static func wsURLHostLiteral(from host: String) -> String {
-        var value = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix("[") && value.hasSuffix("]") {
-            value.removeFirst()
-            value.removeLast()
-        }
-        value = value.replacingOccurrences(of: "%", with: "%25")
-        if value.contains(":") {
-            return "[\(value)]"
-        }
-        return value
     }
 
     private static func wrappedError(host: String, stage: String, underlying: Error) -> Error {
@@ -471,20 +371,65 @@ enum CodexThreadListChecker {
             domain: "CodexThreadListChecker",
             code: 6,
             userInfo: [
-                NSLocalizedDescriptionKey: "\(stage) failed on \(host): \(underlying.localizedDescription)"
+                NSLocalizedDescriptionKey: "\(host) \(stage): \(underlying.localizedDescription)",
+                NSUnderlyingErrorKey: underlying
             ]
         )
     }
 }
 
-private actor ResultBox {
-    private var value: ThreadListCheckResult?
+private actor ConversationTurnAccumulator {
+    private var draftAssistantByItemID: [String: ConversationTurn]
+    private var currentTurns: [ConversationTurn]
 
-    func set(_ newValue: ThreadListCheckResult) {
-        value = newValue
+    init(initialTurns: [ConversationTurn]) {
+        self.currentTurns = initialTurns
+        self.draftAssistantByItemID = [:]
     }
 
-    func get() -> ThreadListCheckResult? {
-        value
+    func applyDelta(itemID: String, delta: String) -> [ConversationTurn] {
+        let existing = draftAssistantByItemID[itemID]
+        let updated = ConversationTurn(
+            id: itemID,
+            role: "assistant",
+            text: (existing?.text ?? "") + delta,
+            timestamp: existing?.timestamp
+        )
+        draftAssistantByItemID[itemID] = updated
+
+        currentTurns.removeAll { $0.id == itemID }
+        currentTurns.append(updated)
+        return currentTurns
+    }
+
+    func replace(with turns: [ConversationTurn]) {
+        currentTurns = turns
+        draftAssistantByItemID.removeAll()
+    }
+}
+
+private actor SendLifecycleTracker {
+    private var sawThreadActive = false
+    private var sawThreadIdleAfterActive = false
+    private var sawTurnCompleted = false
+
+    var didObserveCompletion: Bool {
+        sawTurnCompleted || sawThreadIdleAfterActive
+    }
+
+    func record(_ event: CodexThreadStreamEvent) {
+        switch event {
+        case .threadStatusChanged(let payload):
+            let normalizedStatus = payload.statusType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalizedStatus == "active" {
+                sawThreadActive = true
+            } else if normalizedStatus == "idle", sawThreadActive {
+                sawThreadIdleAfterActive = true
+            }
+        case .turnCompleted:
+            sawTurnCompleted = true
+        default:
+            break
+        }
     }
 }
