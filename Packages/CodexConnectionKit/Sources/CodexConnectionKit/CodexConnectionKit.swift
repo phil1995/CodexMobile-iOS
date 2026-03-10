@@ -74,6 +74,7 @@ public enum CodexConnectionError: Error, LocalizedError {
     case operationTimedOut
     case responseTimeout(Int)
     case missingResult(Int)
+    case turnFailed(String)
     case rpcError(CodexRPCError)
 
     public var errorDescription: String? {
@@ -86,6 +87,8 @@ public enum CodexConnectionError: Error, LocalizedError {
             return "Response timeout for id \(id)"
         case .missingResult(let id):
             return "Missing result for response id \(id)"
+        case .turnFailed(let message):
+            return message
         case .rpcError(let error):
             return error.message
         }
@@ -470,6 +473,7 @@ public actor CodexWebSocketRPCClient {
         threadID: String,
         message: String,
         timeout: TimeInterval? = nil,
+        requireTurnCompletion: Bool = false,
         onEvent: (@Sendable (CodexItemStreamEvent) async -> Void)? = nil,
         onThreadEvent: (@Sendable (CodexThreadStreamEvent) async -> Void)? = nil
     ) async throws {
@@ -484,7 +488,7 @@ public actor CodexWebSocketRPCClient {
         } catch {
             // Resume is best-effort. Some servers still accept turn/start directly.
         }
-        guard let onEvent else {
+        guard onEvent != nil || requireTurnCompletion else {
             _ = try await startTurn(threadID: threadID, message: trimmed, timeout: effectiveTimeout)
             return
         }
@@ -502,12 +506,14 @@ public actor CodexWebSocketRPCClient {
                 turnID: turnID,
                 timeout: effectiveTimeout
             ) { event in
-                await onEvent(event)
+                await onEvent?(event)
             } onThreadEvent: { event in
                 await onThreadEvent?(event)
             }
         } catch CodexConnectionError.operationTimedOut {
-            // Some servers do not emit turn/completed reliably; keep send path best-effort.
+            if requireTurnCompletion {
+                throw CodexConnectionError.operationTimedOut
+            }
             return
         }
     }
@@ -816,6 +822,11 @@ public actor CodexWebSocketRPCClient {
                         requestID: notification.id
                     ) {
                         await onThreadEvent(event)
+                        if case .turnError(let payload) = event,
+                           payload.threadID == threadID,
+                           payload.turnID == turnID || payload.turnID == nil {
+                            throw CodexConnectionError.turnFailed(payload.message)
+                        }
                     }
 
                     if notification.method == "turn/completed" {

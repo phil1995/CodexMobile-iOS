@@ -161,60 +161,44 @@ enum CodexThreadListChecker {
         timeout: TimeInterval
     ) async throws -> ThreadListCheckResult {
         do {
-            let endpoint = CodexWebSocketEndpoint(host: host, port: port)
-            let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
+            let session = try CodexConnectionSession(
+                endpoint: CodexWebSocketEndpoint(host: host, port: port),
+                clientName: clientName,
+                clientVersion: "0.1.0",
+                timeout: timeout
+            )
             defer {
                 Task {
-                    await client.close()
+                    await session.close()
                 }
             }
 
-            try await performHandshake(
-                clientName: clientName,
-                clientVersion: "0.1.0",
-                using: client
+            let threads = try await session.refreshThreads(
+                limit: 50,
+                archived: false,
+                sortKey: "updated_at",
+                resumeFirstThread: resumeFirstThread
             )
-
-            let threads = try await requestThreadList(using: client)
-            var resumedThreadID: String?
-
-            if resumeFirstThread, let firstID = threads.first?.id {
-                try await requestThreadResume(threadID: firstID, using: client)
-                resumedThreadID = firstID
-            }
+            let resumedThreadID = resumeFirstThread ? threads.first?.id : nil
 
             return ThreadListCheckResult(
                 connectedHost: host,
                 port: port,
-                threads: threads,
+                threads: threads.map {
+                    SessionThread(
+                        id: $0.id,
+                        title: $0.title,
+                        preview: $0.preview,
+                        cwd: $0.cwd,
+                        updatedAt: $0.updatedAt
+                    )
+                },
                 resumedThreadID: resumedThreadID,
                 attempts: []
             )
         } catch {
             throw wrappedError(host: host, stage: "thread/list", underlying: error)
         }
-    }
-
-    private static func requestThreadList(
-        using client: CodexWebSocketRPCClient
-    ) async throws -> [SessionThread] {
-        let threads = try await client.listThreads(limit: 50, archived: false, sortKey: "updated_at")
-        return threads.map {
-            SessionThread(
-                id: $0.id,
-                title: $0.title,
-                preview: $0.preview,
-                cwd: $0.cwd,
-                updatedAt: $0.updatedAt
-            )
-        }
-    }
-
-    private static func requestThreadResume(
-        threadID: String,
-        using client: CodexWebSocketRPCClient
-    ) async throws {
-        try await client.resumeThread(threadID: threadID)
     }
 
     private static func loadConversationOnSingleHost(
@@ -224,21 +208,19 @@ enum CodexThreadListChecker {
         clientName: String,
         timeout: TimeInterval
     ) async throws -> [ConversationTurn] {
-        let endpoint = CodexWebSocketEndpoint(host: host, port: port)
-        let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
+        let session = try CodexConnectionSession(
+            endpoint: CodexWebSocketEndpoint(host: host, port: port),
+            clientName: clientName,
+            clientVersion: "0.1.0",
+            timeout: timeout
+        )
         defer {
             Task {
-                await client.close()
+                await session.close()
             }
         }
 
-        try await performHandshake(
-            clientName: clientName,
-            clientVersion: "0.1.0",
-            using: client
-        )
-
-        let turns = try await client.readConversation(threadID: threadID)
+        let turns = try await session.loadConversation(threadID: threadID)
         return turns.map {
             ConversationTurn(
                 id: $0.id,
@@ -258,98 +240,36 @@ enum CodexThreadListChecker {
         timeout: TimeInterval,
         onUpdate: (@Sendable ([ConversationTurn]) async -> Void)?
     ) async throws {
-        let endpoint = CodexWebSocketEndpoint(host: host, port: port)
-        let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
-        defer {
-            Task {
-                await client.close()
-            }
-        }
-
-        try await performHandshake(
+        let session = try CodexConnectionSession(
+            endpoint: CodexWebSocketEndpoint(host: host, port: port),
             clientName: clientName,
             clientVersion: "0.1.0",
-            using: client
-        )
-        let initialTurns = try await loadConversationOnSingleHost(
-            host: host,
-            port: port,
-            threadID: threadID,
-            clientName: clientName,
             timeout: timeout
         )
-        let accumulator = ConversationTurnAccumulator(initialTurns: initialTurns)
-        let lifecycle = SendLifecycleTracker()
+        defer {
+            Task {
+                await session.close()
+            }
+        }
 
-        try await client.sendUserMessage(
+        _ = try await session.sendMessage(
             threadID: threadID,
-            message: message,
-            timeout: timeout
-        ) { event in
-            guard case .agentMessageDelta(let payload) = event else {
+            message: message
+        ) { turns in
+            guard let onUpdate else {
                 return
             }
-
-            let currentTurns = await accumulator.applyDelta(
-                itemID: payload.itemID,
-                delta: payload.delta
+            await onUpdate(
+                turns.map {
+                    ConversationTurn(
+                        id: $0.id,
+                        role: $0.role,
+                        text: $0.text,
+                        timestamp: $0.timestamp
+                    )
+                }
             )
-
-            if let onUpdate {
-                await onUpdate(currentTurns)
-            }
-        } onThreadEvent: { event in
-            await lifecycle.record(event)
         }
-
-        let finalTurns = try await waitForServerConversationAfterSend(
-            client: client,
-            threadID: threadID,
-            initialTurns: initialTurns,
-            timeout: timeout,
-            lifecycle: lifecycle,
-            onUpdate: onUpdate
-        )
-        await accumulator.replace(with: finalTurns)
-        if let onUpdate {
-            await onUpdate(finalTurns)
-        }
-    }
-
-    private static func waitForServerConversationAfterSend(
-        client: CodexWebSocketRPCClient,
-        threadID: String,
-        initialTurns: [ConversationTurn],
-        timeout: TimeInterval,
-        lifecycle: SendLifecycleTracker,
-        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)?
-    ) async throws -> [ConversationTurn] {
-        let deadline = Date().addingTimeInterval(max(8, timeout))
-        var latestTurns: [ConversationTurn] = initialTurns
-
-        while Date() < deadline {
-            let turns = try await client.readConversation(threadID: threadID).map {
-                ConversationTurn(
-                    id: $0.id,
-                    role: $0.role,
-                    text: $0.text,
-                    timestamp: $0.timestamp
-                )
-            }
-            latestTurns = turns
-
-            if let onUpdate {
-                await onUpdate(turns)
-            }
-
-            if turns != initialTurns, await lifecycle.didObserveCompletion {
-                return turns
-            }
-
-            try await Task.sleep(for: .seconds(1))
-        }
-
-        return latestTurns
     }
 
     private static func deduplicate(_ hosts: [String]) -> [String] {
@@ -375,61 +295,5 @@ enum CodexThreadListChecker {
                 NSUnderlyingErrorKey: underlying
             ]
         )
-    }
-}
-
-private actor ConversationTurnAccumulator {
-    private var draftAssistantByItemID: [String: ConversationTurn]
-    private var currentTurns: [ConversationTurn]
-
-    init(initialTurns: [ConversationTurn]) {
-        self.currentTurns = initialTurns
-        self.draftAssistantByItemID = [:]
-    }
-
-    func applyDelta(itemID: String, delta: String) -> [ConversationTurn] {
-        let existing = draftAssistantByItemID[itemID]
-        let updated = ConversationTurn(
-            id: itemID,
-            role: "assistant",
-            text: (existing?.text ?? "") + delta,
-            timestamp: existing?.timestamp
-        )
-        draftAssistantByItemID[itemID] = updated
-
-        currentTurns.removeAll { $0.id == itemID }
-        currentTurns.append(updated)
-        return currentTurns
-    }
-
-    func replace(with turns: [ConversationTurn]) {
-        currentTurns = turns
-        draftAssistantByItemID.removeAll()
-    }
-}
-
-private actor SendLifecycleTracker {
-    private var sawThreadActive = false
-    private var sawThreadIdleAfterActive = false
-    private var sawTurnCompleted = false
-
-    var didObserveCompletion: Bool {
-        sawTurnCompleted || sawThreadIdleAfterActive
-    }
-
-    func record(_ event: CodexThreadStreamEvent) {
-        switch event {
-        case .threadStatusChanged(let payload):
-            let normalizedStatus = payload.statusType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if normalizedStatus == "active" {
-                sawThreadActive = true
-            } else if normalizedStatus == "idle", sawThreadActive {
-                sawThreadIdleAfterActive = true
-            }
-        case .turnCompleted:
-            sawTurnCompleted = true
-        default:
-            break
-        }
     }
 }

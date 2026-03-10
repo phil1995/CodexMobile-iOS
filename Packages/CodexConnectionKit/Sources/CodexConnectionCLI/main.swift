@@ -6,24 +6,29 @@ struct CodexConnectionCLI {
     static func main() async {
         do {
             let options = try CLIOptions(arguments: CommandLine.arguments)
-            let endpoint = CodexWebSocketEndpoint(host: options.host, port: options.port)
-            let client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: options.timeout)
+            let session = try CodexConnectionSession(
+                endpoint: CodexWebSocketEndpoint(host: options.host, port: options.port),
+                clientName: options.clientName,
+                clientVersion: options.clientVersion,
+                timeout: options.timeout
+            )
             defer {
                 Task {
-                    await client.close()
+                    await session.close()
                 }
             }
 
             print("Connecting to \(options.host):\(options.port)...")
-            try await performHandshake(
-                clientName: options.clientName,
-                clientVersion: options.clientVersion,
-                using: client
-            )
+            try await session.connect()
             print("Handshake completed")
 
             print("Requesting thread/list...")
-            let threads = try await client.listThreads(limit: options.limit, archived: false, sortKey: "updated_at")
+            let threads = try await session.refreshThreads(
+                limit: options.limit,
+                archived: false,
+                sortKey: "updated_at",
+                resumeFirstThread: options.resumeFirst
+            )
 
             print("Connected to \(options.host):\(options.port)")
             print("Threads: \(threads.count)")
@@ -35,12 +40,11 @@ struct CodexConnectionCLI {
             let selectedThreadID = options.threadID ?? threads.first?.id
 
             if options.resumeFirst, let selectedThreadID {
-                try await client.resumeThread(threadID: selectedThreadID)
                 print("Resumed thread: \(selectedThreadID)")
             }
 
             if options.readFirstThread, let selectedThreadID {
-                let turns = try await client.readConversation(threadID: selectedThreadID)
+                let turns = try await session.loadConversation(threadID: selectedThreadID)
                 print("Loaded conversation for \(selectedThreadID): \(turns.count) turn items")
                 for turn in turns.suffix(10) {
                     print("  [\(turn.role)] \(turn.text)")
@@ -49,35 +53,27 @@ struct CodexConnectionCLI {
 
             if let message = options.sendMessage, let selectedThreadID {
                 print("Sending message to \(selectedThreadID): \(message)")
-                try await client.sendUserMessage(
+                let turns = try await session.sendMessage(
                     threadID: selectedThreadID,
-                    message: message,
-                    timeout: options.timeout
-                ) { event in
-                    switch event {
-                    case .itemStarted(let payload):
-                        print("  event item/started id=\(payload.itemID)")
-                    case .itemCompleted(let payload):
-                        print("  event item/completed id=\(payload.itemID)")
-                    case .agentMessageDelta(let payload):
-                        print("  event item/agentMessage/delta id=\(payload.itemID) chars=\(payload.delta.count)")
-                    }
-                } onThreadEvent: { event in
-                    switch event {
-                    case .turnStarted(let payload):
-                        print("  event turn/started turn=\(payload.turnID ?? "nil")")
-                    case .turnCompleted(let payload):
-                        print("  event turn/completed turn=\(payload.turnID ?? "nil")")
-                    case .turnError(let payload):
-                        print("  event error turn=\(payload.turnID ?? "nil") retry=\(payload.willRetry) message=\(payload.message)")
-                    default:
-                        break
+                    message: message
+                ) { turns in
+                    if let lastTurn = turns.last {
+                        print("  update [\(lastTurn.role)] \(lastTurn.text)")
                     }
                 }
-                let turns = try await client.readConversation(threadID: selectedThreadID)
                 print("Conversation after send: \(turns.count) turn items")
                 for turn in turns.suffix(10) {
                     print("  [\(turn.role)] \(turn.text)")
+                }
+            }
+
+            if options.json {
+                let snapshot = await session.snapshot()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let data = try encoder.encode(CLISnapshot(snapshot: snapshot))
+                if let text = String(data: data, encoding: .utf8) {
+                    print(text)
                 }
             }
         } catch {
@@ -98,6 +94,7 @@ private struct CLIOptions {
     let readFirstThread: Bool
     let sendMessage: String?
     let threadID: String?
+    let json: Bool
 
     init(arguments: [String]) throws {
         var host = "127.0.0.1"
@@ -110,6 +107,7 @@ private struct CLIOptions {
         var readFirstThread = false
         var sendMessage: String?
         var threadID: String?
+        var json = false
         let value: (_ index: Int, _ name: String) throws -> String = { index, name in
             guard index < arguments.count else {
                 throw CLIError.missingValue(name)
@@ -161,6 +159,8 @@ private struct CLIOptions {
             case "--thread-id":
                 index += 1
                 threadID = try value(index, "thread-id")
+            case "--json":
+                json = true
             case "--help", "-h":
                 print(Self.help)
                 exit(0)
@@ -180,6 +180,7 @@ private struct CLIOptions {
         self.readFirstThread = readFirstThread
         self.sendMessage = sendMessage
         self.threadID = threadID
+        self.json = json
     }
 
     static let help = """
@@ -194,8 +195,69 @@ Usage: codex-connection-cli [options]
   --read-first-thread        Load thread/read for the first thread and print recent turns
   --send-message <text>      Send turn/start text to the first thread and reload conversation
   --thread-id <id>           Use a specific thread id instead of the first thread
+  --json                     Print the final shared-session snapshot as JSON
   --help                     Show this help
 """
+}
+
+private struct CLISnapshot: Encodable {
+    let endpoint: Endpoint
+    let state: String
+    let lastErrorDescription: String?
+    let threads: [Thread]
+    let conversationStatus: [String: String]
+    let conversations: [String: [Turn]]
+
+    init(snapshot: CodexConnectionSessionSnapshot) {
+        endpoint = Endpoint(
+            host: snapshot.endpoint.host,
+            port: snapshot.endpoint.port,
+            path: snapshot.endpoint.path
+        )
+        state = snapshot.state.rawValue
+        lastErrorDescription = snapshot.lastErrorDescription
+        threads = snapshot.threads.map {
+            Thread(
+                id: $0.id,
+                title: $0.title,
+                preview: $0.preview,
+                cwd: $0.cwd,
+                updatedAt: $0.updatedAt
+            )
+        }
+        conversationStatus = snapshot.conversationStatus
+        conversations = snapshot.conversations.mapValues { turns in
+            turns.map {
+                Turn(
+                    id: $0.id,
+                    role: $0.role,
+                    text: $0.text,
+                    timestamp: $0.timestamp
+                )
+            }
+        }
+    }
+
+    struct Endpoint: Encodable {
+        let host: String
+        let port: Int
+        let path: String
+    }
+
+    struct Thread: Encodable {
+        let id: String
+        let title: String?
+        let preview: String?
+        let cwd: String?
+        let updatedAt: String?
+    }
+
+    struct Turn: Encodable {
+        let id: String
+        let role: String
+        let text: String
+        let timestamp: String?
+    }
 }
 
 private enum CLIError: Error, LocalizedError {
