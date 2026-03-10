@@ -122,6 +122,11 @@ struct ConversationTurn: Identifiable, Hashable, Sendable {
     let timestamp: String?
 }
 
+struct PendingLocalUserTurn: Hashable, Sendable {
+    let turn: ConversationTurn
+    let baselineMatchCount: Int
+}
+
 struct ProjectSummary: Identifiable, Hashable {
     let cwd: String
     let threadCount: Int
@@ -184,6 +189,7 @@ final class CodexMobileViewModel: NSObject {
     @ObservationIgnored private var autoConnectTask: Task<Void, Never>?
     @ObservationIgnored private let itemEventStreamService = ItemEventStreamService()
     @ObservationIgnored private var debugItemStreamTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingLocalUserTurns: [String: [PendingLocalUserTurn]] = [:]
 
     override init() {
         super.init()
@@ -314,6 +320,7 @@ final class CodexMobileViewModel: NSObject {
         threadConversations = [:]
         threadConversationStatus = [:]
         sendingThreadIDs = []
+        pendingLocalUserTurns = [:]
         appendDiagnostic("Searching _codexmobile._tcp. on local.")
     }
 
@@ -546,15 +553,24 @@ final class CodexMobileViewModel: NSObject {
         }
 
         var turns = threadConversations[threadID] ?? []
-        turns.append(
-            ConversationTurn(
-                id: "\(threadID)-local-\(UUID().uuidString)",
-                role: "user",
-                text: trimmed,
-                timestamp: ISO8601DateFormatter().string(from: Date())
+        let localTurn = ConversationTurn(
+            id: "\(threadID)-local-\(UUID().uuidString)",
+            role: "user",
+            text: trimmed,
+            timestamp: ISO8601DateFormatter().string(from: Date())
+        )
+        let baselineMatchCount = turns.filter {
+            Self.isUserTurn($0) && $0.text == trimmed
+        }.count
+
+        turns.append(localTurn)
+        threadConversations[threadID] = turns
+        pendingLocalUserTurns[threadID, default: []].append(
+            PendingLocalUserTurn(
+                turn: localTurn,
+                baselineMatchCount: baselineMatchCount
             )
         )
-        threadConversations[threadID] = turns
         appendDiagnostic("local message appended: \(threadID.prefix(6))")
     }
 
@@ -597,7 +613,7 @@ final class CodexMobileViewModel: NSObject {
                 ) { @Sendable [weak self] turns in
                     await MainActor.run {
                         guard let self else { return }
-                        self.threadConversations[threadID] = turns
+                        self.mergeIncomingConversation(turns, for: threadID)
                         self.threadConversationStatus[threadID] = "Streaming"
                     }
                 }
@@ -615,6 +631,7 @@ final class CodexMobileViewModel: NSObject {
             code: 42,
             userInfo: [NSLocalizedDescriptionKey: "All WS ports failed while sending message"]
         )
+        removePendingLocalUserMessages(for: threadID)
         threadConversationStatus[threadID] = "Failed (\(error.localizedDescription))"
         throw error
     }
@@ -642,7 +659,7 @@ final class CodexMobileViewModel: NSObject {
                     clientName: "CodexMobile",
                     timeout: 8
                 )
-                threadConversations[threadID] = turns
+                mergeIncomingConversation(turns, for: threadID)
                 threadConversationStatus[threadID] = "Loaded (\(turns.count) turns)"
                 appendDiagnostic("conversation load ok: \(threadID.prefix(6)) turns=\(turns.count)")
                 return
@@ -868,6 +885,95 @@ final class CodexMobileViewModel: NSObject {
             }
         }
         return false
+    }
+
+    private func mergeIncomingConversation(_ incomingTurns: [ConversationTurn], for threadID: String) {
+        let existingTurns = threadConversations[threadID] ?? []
+        let result = Self.mergedConversation(
+            existingTurns: existingTurns,
+            incomingTurns: incomingTurns,
+            pendingTurns: pendingLocalUserTurns[threadID] ?? []
+        )
+        threadConversations[threadID] = result.turns
+        pendingLocalUserTurns[threadID] = result.unresolvedPendingTurns.isEmpty ? nil : result.unresolvedPendingTurns
+    }
+
+    private func removePendingLocalUserMessages(for threadID: String) {
+        let pendingTurns = pendingLocalUserTurns.removeValue(forKey: threadID) ?? []
+        guard !pendingTurns.isEmpty else {
+            return
+        }
+
+        let pendingIDs = Set(pendingTurns.map(\.turn.id))
+        threadConversations[threadID]?.removeAll { pendingIDs.contains($0.id) }
+    }
+
+    static func mergedConversation(
+        existingTurns: [ConversationTurn],
+        incomingTurns: [ConversationTurn],
+        pendingTurns: [PendingLocalUserTurn]
+    ) -> (turns: [ConversationTurn], unresolvedPendingTurns: [PendingLocalUserTurn]) {
+        let unresolvedPendingTurns = pendingTurns.filter { pendingTurn in
+            let matchingServerTurnCount = incomingTurns.filter {
+                isUserTurn($0) && $0.text == pendingTurn.turn.text
+            }.count
+            return matchingServerTurnCount <= pendingTurn.baselineMatchCount
+        }
+
+        var mergedTurns = incomingTurns
+        for pendingTurn in unresolvedPendingTurns {
+            mergedTurns = insertTurn(
+                pendingTurn.turn,
+                into: mergedTurns,
+                basedOn: existingTurns
+            )
+        }
+
+        return (mergedTurns, unresolvedPendingTurns)
+    }
+
+    private static func insertTurn(
+        _ turn: ConversationTurn,
+        into turns: [ConversationTurn],
+        basedOn existingTurns: [ConversationTurn]
+    ) -> [ConversationTurn] {
+        guard !turns.contains(where: { $0.id == turn.id }) else {
+            return turns
+        }
+
+        guard let existingIndex = existingTurns.firstIndex(where: { $0.id == turn.id }) else {
+            var updatedTurns = turns
+            updatedTurns.append(turn)
+            return updatedTurns
+        }
+
+        if existingIndex + 1 < existingTurns.count {
+            for nextTurn in existingTurns[(existingIndex + 1)...] {
+                if let insertionIndex = turns.firstIndex(where: { $0.id == nextTurn.id }) {
+                    var updatedTurns = turns
+                    updatedTurns.insert(turn, at: insertionIndex)
+                    return updatedTurns
+                }
+            }
+        }
+
+        if existingIndex > 0 {
+            for previousTurn in existingTurns[..<existingIndex].reversed() {
+                if let previousIndex = turns.firstIndex(where: { $0.id == previousTurn.id }) {
+                    var updatedTurns = turns
+                    updatedTurns.insert(turn, at: previousIndex + 1)
+                    return updatedTurns
+                }
+            }
+        }
+
+        var updatedTurns = turns
+        updatedTurns.append(turn)
+        return updatedTurns
+    }
+
+    static func isUserTurn(_ turn: ConversationTurn) -> Bool {
+        turn.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains("user")
     }
 
     private func explicitRateLimitKind(from dict: [String: Any]) -> RateLimitKind? {
