@@ -95,7 +95,7 @@ public enum CodexConnectionError: Error, LocalizedError {
     }
 }
 
-public struct CodexConversationTurn: Sendable, Equatable {
+public struct CodexConversationTurn: Sendable, Equatable, Hashable, Codable {
     public let id: String
     public let role: String
     public let text: String

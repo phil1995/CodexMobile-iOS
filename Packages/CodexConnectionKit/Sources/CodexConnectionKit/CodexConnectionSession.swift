@@ -12,6 +12,7 @@ public struct CodexConnectionSessionSnapshot: Sendable {
     public let state: CodexConnectionSessionState
     public let threads: [CodexThreadSummary]
     public let conversations: [String: [CodexConversationTurn]]
+    public let timelines: [String: CodexConversationTimelineState]
     public let conversationStatus: [String: String]
     public let lastErrorDescription: String?
 
@@ -20,6 +21,7 @@ public struct CodexConnectionSessionSnapshot: Sendable {
         state: CodexConnectionSessionState,
         threads: [CodexThreadSummary],
         conversations: [String: [CodexConversationTurn]],
+        timelines: [String: CodexConversationTimelineState],
         conversationStatus: [String: String],
         lastErrorDescription: String?
     ) {
@@ -27,6 +29,7 @@ public struct CodexConnectionSessionSnapshot: Sendable {
         self.state = state
         self.threads = threads
         self.conversations = conversations
+        self.timelines = timelines
         self.conversationStatus = conversationStatus
         self.lastErrorDescription = lastErrorDescription
     }
@@ -54,6 +57,7 @@ public actor CodexConnectionSession {
     private var state: CodexConnectionSessionState = .idle
     private var threads: [CodexThreadSummary] = []
     private var conversations: [String: [CodexConversationTurn]] = [:]
+    private var timelines: [String: CodexConversationTimelineState] = [:]
     private var conversationStatus: [String: String] = [:]
     private var lastErrorDescription: String?
 
@@ -83,6 +87,7 @@ public actor CodexConnectionSession {
             state: state,
             threads: threads,
             conversations: conversations,
+            timelines: timelines,
             conversationStatus: conversationStatus,
             lastErrorDescription: lastErrorDescription
         )
@@ -149,6 +154,7 @@ public actor CodexConnectionSession {
         do {
             let turns = try await client.readConversation(threadID: threadID)
             conversations[threadID] = turns
+            applyTimelineAction(.setMessages(turns), for: threadID)
             conversationStatus[threadID] = "Loaded (\(turns.count) turns)"
             state = .connected
             lastErrorDescription = nil
@@ -165,7 +171,8 @@ public actor CodexConnectionSession {
     public func sendMessage(
         threadID: String,
         message: String,
-        onUpdate: (@Sendable ([CodexConversationTurn]) async -> Void)? = nil
+        onUpdate: (@Sendable ([CodexConversationTurn]) async -> Void)? = nil,
+        onThreadEvent: (@Sendable (CodexThreadStreamEvent) async -> Void)? = nil
     ) async throws -> [CodexConversationTurn] {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -192,6 +199,10 @@ public actor CodexConnectionSession {
                     return
                 }
 
+                await self.applyTimelineAction(
+                    .agentMessageDelta(itemID: payload.itemID, delta: payload.delta),
+                    for: threadID
+                )
                 let currentTurns = await accumulator.applyDelta(
                     itemID: payload.itemID,
                     delta: payload.delta
@@ -204,7 +215,10 @@ public actor CodexConnectionSession {
                 if let onUpdate {
                     await onUpdate(currentTurns)
                 }
-            } onThreadEvent: { _ in }
+            } onThreadEvent: { event in
+                await self.applyTimelineEvent(event, for: threadID)
+                await onThreadEvent?(event)
+            }
 
             let streamedTurns = await accumulator.snapshotTurns()
             let finalTurns = try await reconcileConversationAfterCompletedSend(
@@ -239,6 +253,7 @@ public actor CodexConnectionSession {
         status: String
     ) {
         conversations[threadID] = turns
+        applyTimelineAction(.setMessages(turns), for: threadID)
         conversationStatus[threadID] = status
     }
 
@@ -276,6 +291,67 @@ public actor CodexConnectionSession {
 
     private static func isAssistantTurn(_ turn: CodexConversationTurn) -> Bool {
         turn.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains("assistant")
+    }
+
+    private func applyTimelineEvent(
+        _ event: CodexThreadStreamEvent,
+        for threadID: String
+    ) {
+        switch event {
+        case .turnStarted:
+            applyTimelineAction(.turnStarted, for: threadID)
+        case .turnCompleted:
+            applyTimelineAction(.turnCompleted, for: threadID)
+        case .turnError:
+            applyTimelineAction(.turnErrored, for: threadID)
+        case .reasoningSummaryTextDelta(let payload):
+            applyTimelineAction(
+                .reasoningSummaryDelta(itemID: payload.itemID, delta: payload.delta),
+                for: threadID
+            )
+        case .reasoningSummaryBoundary(let payload):
+            applyTimelineAction(.reasoningSummaryBoundary(itemID: payload.itemID), for: threadID)
+        case .reasoningTextDelta(let payload):
+            applyTimelineAction(
+                .reasoningTextDelta(itemID: payload.itemID, delta: payload.delta),
+                for: threadID
+            )
+        case .planDelta(let payload):
+            applyTimelineAction(.planDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .turnPlanUpdated(let payload):
+            if let turnID = payload.turnID {
+                applyTimelineAction(
+                    .turnPlanUpdated(turnID: turnID, explanation: payload.explanation),
+                    for: threadID
+                )
+            }
+        case .commandOutputDelta(let payload):
+            applyTimelineAction(
+                .commandOutputDelta(itemID: payload.itemID, delta: payload.delta),
+                for: threadID
+            )
+        case .fileChangeOutputDelta(let payload):
+            applyTimelineAction(
+                .fileChangeOutputDelta(itemID: payload.itemID, delta: payload.delta),
+                for: threadID
+            )
+        case .terminalInteraction(let payload):
+            applyTimelineAction(
+                .terminalInteraction(itemID: payload.itemID, stdin: payload.stdin),
+                for: threadID
+            )
+        default:
+            break
+        }
+    }
+
+    private func applyTimelineAction(
+        _ action: CodexConversationTimelineAction,
+        for threadID: String
+    ) {
+        var timeline = timelines[threadID] ?? CodexConversationTimelineState()
+        codexReduceConversationTimeline(state: &timeline, action: action)
+        timelines[threadID] = timeline
     }
 }
 

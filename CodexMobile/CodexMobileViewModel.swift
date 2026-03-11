@@ -1,3 +1,4 @@
+import CodexConnectionKit
 import Darwin
 import Foundation
 import Observation
@@ -115,12 +116,11 @@ struct SessionThread: Decodable, Identifiable, Hashable {
     }
 }
 
-struct ConversationTurn: Identifiable, Hashable, Sendable {
-    let id: String
-    let role: String
-    let text: String
-    let timestamp: String?
-}
+typealias ConversationTurn = CodexConversationTurn
+typealias ConversationStreamItem = CodexConversationTimelineStreamItem
+typealias ConversationListItem = CodexConversationTimelineItem
+typealias ThreadLivePresentationState = CodexThreadLivePresentationState
+typealias ThreadPresentationState = CodexThreadPresentationState
 
 struct PendingLocalUserTurn: Hashable, Sendable {
     let turn: ConversationTurn
@@ -176,7 +176,7 @@ final class CodexMobileViewModel: NSObject {
     private(set) var rateLimitsSnapshot: RESTRateLimitsSnapshot?
     private(set) var threadListStatus: String = "Not checked"
     private(set) var threads: [SessionThread] = []
-    private(set) var threadConversations: [String: [ConversationTurn]] = [:]
+    private(set) var threadTimelines: [String: CodexConversationTimelineState] = [:]
     private(set) var threadConversationStatus: [String: String] = [:]
     private(set) var sendingThreadIDs: Set<String> = []
     private(set) var resumedThreadID: String?
@@ -317,7 +317,7 @@ final class CodexMobileViewModel: NSObject {
         hostAttempts = []
         selectedProjectCWD = nil
         selectedThreadID = nil
-        threadConversations = [:]
+        threadTimelines = [:]
         threadConversationStatus = [:]
         sendingThreadIDs = []
         pendingLocalUserTurns = [:]
@@ -535,11 +535,19 @@ final class CodexMobileViewModel: NSObject {
     }
 
     func conversationTurns(for threadID: String) -> [ConversationTurn] {
-        threadConversations[threadID] ?? []
+        threadTimelines[threadID]?.messages ?? []
+    }
+
+    func conversationItems(for threadID: String) -> [ConversationListItem] {
+        threadTimelines[threadID]?.items ?? []
     }
 
     func conversationStatus(for threadID: String) -> String {
         threadConversationStatus[threadID] ?? "Not loaded"
+    }
+
+    func livePresentationState(for threadID: String) -> ThreadLivePresentationState {
+        threadTimelines[threadID]?.livePresentation ?? ThreadLivePresentationState()
     }
 
     func isSendingMessage(for threadID: String) -> Bool {
@@ -552,7 +560,7 @@ final class CodexMobileViewModel: NSObject {
             return
         }
 
-        var turns = threadConversations[threadID] ?? []
+        var turns = threadTimelines[threadID]?.messages ?? []
         let localTurn = ConversationTurn(
             id: "\(threadID)-local-\(UUID().uuidString)",
             role: "user",
@@ -564,7 +572,7 @@ final class CodexMobileViewModel: NSObject {
         }.count
 
         turns.append(localTurn)
-        threadConversations[threadID] = turns
+        applyTimelineAction(.setMessages(turns), for: threadID)
         pendingLocalUserTurns[threadID, default: []].append(
             PendingLocalUserTurn(
                 turn: localTurn,
@@ -595,6 +603,7 @@ final class CodexMobileViewModel: NSObject {
 
         appendLocalUserMessage(trimmed, for: threadID)
         threadConversationStatus[threadID] = "Sending"
+        applyTimelineAction(.turnStarted, for: threadID)
         debugItemStreamTask?.cancel()
         await itemEventStreamService.stop()
 
@@ -616,9 +625,15 @@ final class CodexMobileViewModel: NSObject {
                         self.mergeIncomingConversation(turns, for: threadID)
                         self.threadConversationStatus[threadID] = "Streaming"
                     }
+                } onThreadEvent: { @Sendable [weak self] event in
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.handleThreadStreamEvent(event, for: threadID)
+                    }
                 }
 
                 threadConversationStatus[threadID] = "Updated"
+                applyTimelineAction(.turnCompleted, for: threadID)
                 appendDiagnostic("message send ok: \(threadID.prefix(6))")
                 return
             } catch {
@@ -632,12 +647,13 @@ final class CodexMobileViewModel: NSObject {
             userInfo: [NSLocalizedDescriptionKey: "All WS ports failed while sending message"]
         )
         removePendingLocalUserMessages(for: threadID)
+        applyTimelineAction(.turnErrored, for: threadID)
         threadConversationStatus[threadID] = "Failed (\(error.localizedDescription))"
         throw error
     }
 
     func loadConversation(for threadID: String, forceReload: Bool = false) async {
-        if !forceReload, let cached = threadConversations[threadID], !cached.isEmpty {
+        if !forceReload, let cached = threadTimelines[threadID]?.messages, !cached.isEmpty {
             return
         }
         guard let service = selectedService else {
@@ -888,13 +904,13 @@ final class CodexMobileViewModel: NSObject {
     }
 
     private func mergeIncomingConversation(_ incomingTurns: [ConversationTurn], for threadID: String) {
-        let existingTurns = threadConversations[threadID] ?? []
+        let existingTurns = threadTimelines[threadID]?.messages ?? []
         let result = Self.mergedConversation(
             existingTurns: existingTurns,
             incomingTurns: incomingTurns,
             pendingTurns: pendingLocalUserTurns[threadID] ?? []
         )
-        threadConversations[threadID] = result.turns
+        applyTimelineAction(.setMessages(result.turns), for: threadID)
         pendingLocalUserTurns[threadID] = result.unresolvedPendingTurns.isEmpty ? nil : result.unresolvedPendingTurns
     }
 
@@ -905,7 +921,9 @@ final class CodexMobileViewModel: NSObject {
         }
 
         let pendingIDs = Set(pendingTurns.map(\.turn.id))
-        threadConversations[threadID]?.removeAll { pendingIDs.contains($0.id) }
+        var turns = threadTimelines[threadID]?.messages ?? []
+        turns.removeAll { pendingIDs.contains($0.id) }
+        applyTimelineAction(.setMessages(turns), for: threadID)
     }
 
     static func mergedConversation(
@@ -1160,9 +1178,47 @@ final class CodexMobileViewModel: NSObject {
         }
 
         let validIDs = Set(threads.map(\.id))
-        threadConversations = threadConversations.filter { validIDs.contains($0.key) }
+        threadTimelines = threadTimelines.filter { validIDs.contains($0.key) }
         threadConversationStatus = threadConversationStatus.filter { validIDs.contains($0.key) }
         sendingThreadIDs = sendingThreadIDs.filter(validIDs.contains)
+    }
+
+    private func handleThreadStreamEvent(_ event: CodexThreadStreamEvent, for threadID: String) {
+        switch event {
+        case .turnStarted:
+            applyTimelineAction(.turnStarted, for: threadID)
+        case .turnCompleted:
+            applyTimelineAction(.turnCompleted, for: threadID)
+        case .turnError:
+            applyTimelineAction(.turnErrored, for: threadID)
+        case .agentMessageDelta(let payload):
+            applyTimelineAction(.agentMessageDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .reasoningSummaryTextDelta(let payload):
+            applyTimelineAction(.reasoningSummaryDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .reasoningSummaryBoundary(let payload):
+            applyTimelineAction(.reasoningSummaryBoundary(itemID: payload.itemID), for: threadID)
+        case .reasoningTextDelta(let payload):
+            applyTimelineAction(.reasoningTextDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .planDelta(let payload):
+            applyTimelineAction(.planDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .turnPlanUpdated(let payload):
+            guard let turnID = payload.turnID else { return }
+            applyTimelineAction(.turnPlanUpdated(turnID: turnID, explanation: payload.explanation), for: threadID)
+        case .commandOutputDelta(let payload):
+            applyTimelineAction(.commandOutputDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .fileChangeOutputDelta(let payload):
+            applyTimelineAction(.fileChangeOutputDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
+        case .terminalInteraction(let payload):
+            applyTimelineAction(.terminalInteraction(itemID: payload.itemID, stdin: payload.stdin), for: threadID)
+        default:
+            break
+        }
+    }
+
+    private func applyTimelineAction(_ action: CodexConversationTimelineAction, for threadID: String) {
+        var timeline = threadTimelines[threadID] ?? CodexConversationTimelineState()
+        codexReduceConversationTimeline(state: &timeline, action: action)
+        threadTimelines[threadID] = timeline
     }
 
     private func hostCandidates(for service: DiscoveredService) -> [String] {

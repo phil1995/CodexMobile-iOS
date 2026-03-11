@@ -11,4 +11,5 @@
 - Prefer typed `Encodable`/`Decodable` request/response structs for handshake and RPC payloads over untyped dictionaries.
 - Keep handshake logic in a dedicated helper (for example `performHandshake(clientName:clientVersion:using:)`) and reuse it across call paths.
 - For new connection-related features, implement the business logic in the shared local package at `Packages/CodexConnectionKit` so iOS and CLI use the same code path.
+- For conversation streaming UX state as well, keep timeline/reducer logic in `Packages/CodexConnectionKit` so thinking, assistant streaming, plans, command output, and file-change streams stay CLI-testable and are not reimplemented only inside `CodexMobileViewModel`.
 - Validate connection-related changes using the package CLI on macOS (`codex-connection-cli`), assuming the local server is already running.

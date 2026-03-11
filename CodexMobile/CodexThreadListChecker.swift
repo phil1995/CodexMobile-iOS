@@ -121,7 +121,8 @@ enum CodexThreadListChecker {
         message: String,
         clientName: String = "CodexMobile",
         timeout: TimeInterval = 45,
-        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)? = nil
+        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)? = nil,
+        onThreadEvent: (@Sendable (CodexThreadStreamEvent) async -> Void)? = nil
     ) async throws {
         let normalizedHosts = deduplicate(hosts)
         guard !normalizedHosts.isEmpty else {
@@ -138,7 +139,8 @@ enum CodexThreadListChecker {
                     message: message,
                     clientName: clientName,
                     timeout: timeout,
-                    onUpdate: onUpdate
+                    onUpdate: onUpdate,
+                    onThreadEvent: onThreadEvent
                 )
                 return
             } catch {
@@ -238,7 +240,8 @@ enum CodexThreadListChecker {
         message: String,
         clientName: String,
         timeout: TimeInterval,
-        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)?
+        onUpdate: (@Sendable ([ConversationTurn]) async -> Void)?,
+        onThreadEvent: (@Sendable (CodexThreadStreamEvent) async -> Void)?
     ) async throws {
         let session = try CodexConnectionSession(
             endpoint: CodexWebSocketEndpoint(host: host, port: port),
@@ -254,22 +257,26 @@ enum CodexThreadListChecker {
 
         _ = try await session.sendMessage(
             threadID: threadID,
-            message: message
-        ) { turns in
-            guard let onUpdate else {
-                return
-            }
-            await onUpdate(
-                turns.map {
-                    ConversationTurn(
-                        id: $0.id,
-                        role: $0.role,
-                        text: $0.text,
-                        timestamp: $0.timestamp
-                    )
+            message: message,
+            onUpdate: { turns in
+                guard let onUpdate else {
+                    return
                 }
-            )
-        }
+                await onUpdate(
+                    turns.map {
+                        ConversationTurn(
+                            id: $0.id,
+                            role: $0.role,
+                            text: $0.text,
+                            timestamp: $0.timestamp
+                        )
+                    }
+                )
+            },
+            onThreadEvent: { event in
+                await onThreadEvent?(event)
+            }
+        )
     }
 
     private static func deduplicate(_ hosts: [String]) -> [String] {

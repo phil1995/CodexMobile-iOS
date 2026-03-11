@@ -207,6 +207,7 @@ private struct CLISnapshot: Encodable {
     let threads: [Thread]
     let conversationStatus: [String: String]
     let conversations: [String: [Turn]]
+    let timelines: [String: Timeline]
 
     init(snapshot: CodexConnectionSessionSnapshot) {
         endpoint = Endpoint(
@@ -236,6 +237,7 @@ private struct CLISnapshot: Encodable {
                 )
             }
         }
+        timelines = snapshot.timelines.mapValues(Timeline.init)
     }
 
     struct Endpoint: Encodable {
@@ -257,6 +259,46 @@ private struct CLISnapshot: Encodable {
         let role: String
         let text: String
         let timestamp: String?
+    }
+
+    struct Timeline: Encodable {
+        let messages: [Turn]
+        let streamItems: [StreamItem]
+        let livePresentation: LivePresentation
+
+        init(state: CodexConversationTimelineState) {
+            messages = state.messages.map {
+                Turn(id: $0.id, role: $0.role, text: $0.text, timestamp: $0.timestamp)
+            }
+            streamItems = state.streamItems.map(StreamItem.init)
+            livePresentation = LivePresentation(state: state.livePresentation)
+        }
+    }
+
+    struct StreamItem: Encodable {
+        let id: String
+        let kind: String
+        let title: String
+        let text: String
+        let detail: String?
+
+        init(item: CodexConversationTimelineStreamItem) {
+            id = item.id
+            kind = item.kind.rawValue
+            title = item.title
+            text = item.text
+            detail = item.detail
+        }
+    }
+
+    struct LivePresentation: Encodable {
+        let state: String
+        let reasoningLabel: String?
+
+        init(state: CodexThreadLivePresentationState) {
+            self.state = state.state.rawValue
+            reasoningLabel = state.reasoningLabel
+        }
     }
 }
 

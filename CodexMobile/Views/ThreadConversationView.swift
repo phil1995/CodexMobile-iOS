@@ -1,4 +1,5 @@
 import SwiftUI
+import CodexConnectionKit
 
 // MARK: - Conversation
 
@@ -21,8 +22,12 @@ struct ThreadConversationView: View {
         conversationStatus.localizedCaseInsensitiveContains("loading")
     }
 
-    private var turns: [ConversationTurn] {
-        viewModel.conversationTurns(for: thread.id)
+    private var items: [ConversationListItem] {
+        viewModel.conversationItems(for: thread.id)
+    }
+
+    private var livePresentation: ThreadLivePresentationState {
+        viewModel.livePresentationState(for: thread.id)
     }
 
     private var canSend: Bool {
@@ -40,8 +45,9 @@ struct ThreadConversationView: View {
                         isLoading: isConversationLoading
                     )
                     ConversationTurnsListView(
-                        turns: turns,
-                        isLoading: isConversationLoading
+                        items: items,
+                        isLoading: isConversationLoading,
+                        livePresentation: livePresentation
                     )
                 }
                 .padding(.horizontal, 16)
@@ -131,22 +137,48 @@ struct ConversationStatusBannerView: View {
 }
 
 struct ConversationTurnsListView: View {
-    let turns: [ConversationTurn]
+    let items: [ConversationListItem]
     let isLoading: Bool
+    let livePresentation: ThreadLivePresentationState
+
+    private var visibleItems: [ConversationListItem] {
+        items.filter { item in
+            guard case .stream(let streamItem) = item else {
+                return true
+            }
+            return streamItem.kind != .reasoning
+        }
+    }
 
     var body: some View {
         Group {
-            if turns.isEmpty, !isLoading {
+            if visibleItems.isEmpty, !isLoading, livePresentation.state != .thinking {
                 Text("No messages yet.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(turns) { turn in
-                        ConversationTurnBubbleView(turn: turn)
+                    ForEach(visibleItems) { item in
+                        ConversationListRow(item: item)
+                    }
+                    if livePresentation.state == .thinking {
+                        BottomThinkingRow(label: livePresentation.reasoningLabel)
                     }
                 }
             }
+        }
+    }
+}
+
+struct ConversationListRow: View {
+    let item: ConversationListItem
+
+    var body: some View {
+        switch item {
+        case .message(let turn):
+            ConversationTurnBubbleView(turn: turn)
+        case .stream(let streamItem):
+            ConversationStreamItemCardView(item: streamItem)
         }
     }
 }
@@ -179,6 +211,98 @@ struct ConversationTurnBubbleView: View {
                     in: RoundedRectangle(cornerRadius: 14)
                 )
         }
+    }
+}
+
+struct BottomThinkingRow: View {
+    let label: String?
+    @State private var shimmerOffset: CGFloat = -220
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Thinking…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if let label, !label.isEmpty, label != "Thinking" {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(.white.opacity(0.16), lineWidth: 0.8)
+        }
+        .overlay(alignment: .leading) {
+            LinearGradient(
+                colors: [.clear, .white.opacity(0.34), .clear],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .frame(width: 120)
+            .offset(x: shimmerOffset)
+            .blendMode(.plusLighter)
+            .clipShape(Capsule())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            shimmerOffset = -220
+            withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) {
+                shimmerOffset = 260
+            }
+        }
+    }
+}
+
+struct ConversationStreamItemCardView: View {
+    let item: ConversationStreamItem
+
+    private var iconName: String {
+        switch item.kind {
+        case .reasoning:
+            return "brain.head.profile"
+        case .plan:
+            return "list.bullet.clipboard"
+        case .command:
+            return "terminal"
+        case .fileChange:
+            return "doc.text"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: iconName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(item.title)
+                    .font(.caption.weight(.semibold))
+                if let detail = item.detail, !detail.isEmpty {
+                    Spacer()
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !item.text.isEmpty {
+                Text(item.text)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
