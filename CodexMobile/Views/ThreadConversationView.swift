@@ -162,7 +162,7 @@ struct ConversationTurnsListView: View {
                         ConversationListRow(item: item)
                     }
                     if livePresentation.state == .thinking {
-                        BottomThinkingRow(label: livePresentation.reasoningLabel)
+                        BottomThinkingRow()
                     }
                 }
             }
@@ -210,53 +210,6 @@ struct ConversationTurnBubbleView: View {
                     : AnyShapeStyle(.ultraThinMaterial),
                     in: RoundedRectangle(cornerRadius: 14)
                 )
-        }
-    }
-}
-
-struct BottomThinkingRow: View {
-    let label: String?
-    @State private var shimmerOffset: CGFloat = -220
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Thinking…")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                if let label, !label.isEmpty, label != "Thinking" {
-                    Text(label)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(.white.opacity(0.16), lineWidth: 0.8)
-        }
-        .overlay(alignment: .leading) {
-            LinearGradient(
-                colors: [.clear, .white.opacity(0.34), .clear],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .frame(width: 120)
-            .offset(x: shimmerOffset)
-            .blendMode(.plusLighter)
-            .clipShape(Capsule())
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear {
-            shimmerOffset = -220
-            withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) {
-                shimmerOffset = 260
-            }
         }
     }
 }

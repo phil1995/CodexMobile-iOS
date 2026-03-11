@@ -110,22 +110,17 @@ public func codexReduceConversationTimeline(
         state.messages = messages
 
     case .turnStarted:
-        state.livePresentation.state = .thinking
+        state.livePresentation = .init(state: .thinking)
 
     case .turnCompleted, .turnErrored:
         state.livePresentation = .init()
 
     case .agentMessageDelta(let itemID, let delta):
-        upsert(
+        upsertAssistantMessage(
             id: itemID,
-            kind: .command,
-            title: "Assistant",
-            text: delta,
-            detail: nil,
-            into: &state,
-            appendToText: true
+            delta: delta,
+            into: &state
         )
-        state.livePresentation.state = .streaming
 
     case .reasoningSummaryDelta(let itemID, let delta):
         upsert(
@@ -252,6 +247,34 @@ private func upsert(
 
     state.streamItems.append(
         .init(id: id, kind: kind, title: title, text: text, detail: detail)
+    )
+}
+
+private func upsertAssistantMessage(
+    id: String,
+    delta: String,
+    into state: inout CodexConversationTimelineState
+) {
+    state.streamItems.removeAll { $0.id == id }
+
+    if let index = state.messages.firstIndex(where: { $0.id == id }) {
+        let existing = state.messages[index]
+        state.messages[index] = .init(
+            id: existing.id,
+            role: existing.role,
+            text: existing.text + delta,
+            timestamp: existing.timestamp
+        )
+        return
+    }
+
+    state.messages.append(
+        .init(
+            id: id,
+            role: "assistant",
+            text: delta,
+            timestamp: nil
+        )
     )
 }
 
