@@ -1,32 +1,21 @@
 import SwiftUI
 
-// MARK: - Root View
-
 struct ContentView: View {
-    @State private var viewModel = CodexMobileViewModel()
-    @State private var showConnectionDetails = false
+    @Bindable var model: CodexMobileViewModel
 
     var body: some View {
-        NavigationStack {
-            DashboardView(
-                viewModel: viewModel,
-                showConnectionDetails: $showConnectionDetails
-            )
-            .navigationTitle("Codex Chat")
-            .toolbarTitleDisplayMode(.inline)
-        }
-        .sheet(isPresented: $showConnectionDetails) {
-            ConnectionDetailsSheetView(
-                viewModel: viewModel,
-                isPresented: $showConnectionDetails
-            )
+        NavigationSplitView {
+            DashboardView(model: model)
+                .navigationTitle("Codex")
+        } detail: {
+            ThreadConversationView(model: model)
         }
         .task {
-            viewModel.startDiscovery()
+            await model.bootstrap()
         }
     }
 }
 
 #Preview {
-    ContentView()
+    ContentView(model: CodexMobileViewModel())
 }

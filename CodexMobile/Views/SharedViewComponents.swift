@@ -1,20 +1,8 @@
+import CodexConnectionKit
 import SwiftUI
 
-// MARK: - Shared Components
-
-struct CodexBackgroundGradient: View {
-    var body: some View {
-        LinearGradient(
-            colors: [Color(red: 0.05, green: 0.11, blue: 0.20), Color(red: 0.11, green: 0.31, blue: 0.29)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .ignoresSafeArea()
-    }
-}
-
-struct GlassCard<Content: View>: View {
-    let content: Content
+struct GlassPanel<Content: View>: View {
+    private let content: Content
 
     init(@ViewBuilder content: () -> Content) {
         self.content = content()
@@ -22,153 +10,136 @@ struct GlassCard<Content: View>: View {
 
     var body: some View {
         content
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 
-struct StatusPillView: View {
-    let title: String
-    let value: String
-    let isLoading: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if isLoading {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Loading")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                }
-            } else {
-                Text(value)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct StatusLineView: View {
-    let label: String
-    let status: String
+struct StatusPill: View {
+    let phase: CodexMobileViewModel.ConnectionPhase
+    let isRefreshing: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("\(label):")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if ContentViewFormatting.isLoadingStatus(status) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Loading")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-struct ConnectionStatusBadgeView: View {
-    let state: ConnectionState
-
-    private var color: Color {
-        switch state {
-        case .connected:
-            return .green
-        case .connecting:
-            return .yellow
-        case .failed:
-            return .red
-        case .idle:
-            return .gray
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
             Circle()
                 .fill(color)
                 .frame(width: 8, height: 8)
-            Text(state.label)
-                .font(.caption.weight(.semibold))
+
+            Text(title)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.thinMaterial, in: Capsule())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: Capsule())
+    }
+
+    private var title: String {
+        switch phase {
+        case .idle:
+            "Offline"
+        case .scanning:
+            "Scanning"
+        case .connecting:
+            "Connecting"
+        case .connected(let endpoint):
+            endpoint.name
+        case .failed:
+            "Offline"
+        }
+    }
+
+    private var color: Color {
+        switch phase {
+        case .connected:
+            .green
+        case .scanning, .connecting:
+            .yellow
+        case .failed:
+            .red
+        case .idle:
+            .secondary
+        }
     }
 }
 
-struct ProjectChipView: View {
-    let title: String
-    let count: Int
-    let isSelected: Bool
-    let action: () -> Void
+struct MessageBubble: View {
+    let message: CodexMessage
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .lineLimit(1)
-                Text("\(count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+        HStack {
+            if message.role == .user {
+                Spacer(minLength: 48)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                isSelected
-                ? AnyShapeStyle(Color(red: 0.10, green: 0.55, blue: 0.43).opacity(0.28))
-                : AnyShapeStyle(.ultraThinMaterial),
-                in: Capsule()
-            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                if let title = message.title {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(message.text)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let status = message.status, status != "completed" {
+                    Text(status)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .foregroundStyle(foreground)
+            .background(background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .frame(maxWidth: 680, alignment: message.role == .user ? .trailing : .leading)
+
+            if message.role != .user {
+                Spacer(minLength: 48)
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    private var foreground: Color {
+        message.role == .user ? .white : .primary
+    }
+
+    private var background: Color {
+        switch message.role {
+        case .user:
+            .blue
+        case .tool:
+            Color(.tertiarySystemFill)
+        case .reasoning:
+            Color(.secondarySystemFill)
+        case .assistant, .system:
+            .clear
+        }
     }
 }
 
-struct RateLimitSummaryView: View {
-    let title: String
-    let window: RESTRateLimitWindow?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                Spacer()
-                Text(ContentViewFormatting.formatRateLimit(window))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            if let fraction = ContentViewFormatting.rateLimitFraction(window) {
-                ProgressView(value: fraction)
-                    .tint(ContentViewFormatting.rateLimitTint(fraction: fraction))
-            } else {
-                ProgressView(value: 0)
-                    .tint(.gray.opacity(0.35))
-            }
-
-            if let resetText = ContentViewFormatting.resetDescription(window?.resetAt) {
-                Text(resetText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+extension CodexReasoningEffort {
+    var displayName: String {
+        switch self {
+        case .none:
+            "None"
+        case .minimal:
+            "Minimal"
+        case .low:
+            "Low"
+        case .medium:
+            "Medium"
+        case .high:
+            "High"
+        case .xhigh:
+            "X High"
         }
     }
 }

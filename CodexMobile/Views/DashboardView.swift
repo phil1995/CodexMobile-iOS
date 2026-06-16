@@ -1,203 +1,160 @@
+import CodexConnectionKit
 import SwiftUI
 
-// MARK: - Dashboard
-
 struct DashboardView: View {
-    @Bindable var viewModel: CodexMobileViewModel
-    @Binding var showConnectionDetails: Bool
+    @Bindable var model: CodexMobileViewModel
 
     var body: some View {
-        ZStack {
-            CodexBackgroundGradient()
-
-            ScrollView {
-                VStack(spacing: 16) {
-                    SessionCardView(
-                        viewModel: viewModel,
-                        showConnectionDetails: $showConnectionDetails
-                    )
-                    ProjectsCardView(viewModel: viewModel)
-                    ThreadsCardView(viewModel: viewModel)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
+        List {
+            Section {
+                ServerControls(model: model)
             }
+            .listRowBackground(Color.clear)
+
+            Section("Projects") {
+                ProjectRow(
+                    title: "All Projects",
+                    subtitle: "\(model.threads.count) chats",
+                    isSelected: model.selectedProjectCWD == nil
+                ) {
+                    Task { await model.selectProject(nil) }
+                }
+
+                ForEach(model.projects) { project in
+                    ProjectRow(
+                        title: ProjectPresentation.displayName(for: project.cwd),
+                        subtitle: "\(project.threadCount) chats",
+                        isSelected: model.selectedProjectCWD == project.cwd
+                    ) {
+                        Task { await model.selectProject(project.cwd) }
+                    }
+                }
+            }
+
+            Section("Chats") {
+                Button {
+                    Task { await model.startNewChat() }
+                } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
+                }
+
+                ForEach(model.visibleThreads) { thread in
+                    ThreadRow(
+                        thread: thread,
+                        isSelected: model.selectedThreadID == thread.id
+                    ) {
+                        Task { await model.selectThread(thread) }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color(.systemGroupedBackground))
+        .refreshable {
+            await model.refreshServerState()
         }
     }
 }
 
-// MARK: - Dashboard Cards
-
-struct SessionCardView: View {
-    @Bindable var viewModel: CodexMobileViewModel
-    @Binding var showConnectionDetails: Bool
+private struct ServerControls: View {
+    @Bindable var model: CodexMobileViewModel
 
     var body: some View {
-        GlassCard {
+        GlassPanel {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Mac Session")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                        Text(viewModel.selectedServiceLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    ConnectionStatusBadgeView(state: viewModel.connectionState)
-                }
+                StatusPill(phase: model.phase, isRefreshing: model.isRefreshing)
 
-                if viewModel.services.isEmpty {
-                    Text("No codexmobile services found yet.")
+                if let statusMessage = model.statusMessage {
+                    Text(statusMessage)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
-                    Picker("Connected Mac", selection: Binding<DiscoveredService.ID?>(
-                        get: { viewModel.selectedServiceID },
-                        set: { viewModel.selectedServiceID = $0 }
-                    )) {
-                        ForEach(viewModel.services) { service in
-                            Text("\(service.name) (\(service.host):\(service.port))")
-                                .tag(Optional(service.id))
-                        }
-                    }
-                    .pickerStyle(.menu)
+                        .lineLimit(3)
                 }
 
                 HStack(spacing: 10) {
-                    Button("Discover") {
-                        viewModel.startDiscovery()
+                    Button {
+                        Task {
+                            if model.phase.isConnected {
+                                model.disconnect()
+                            } else {
+                                await model.scanAndConnect()
+                            }
+                        }
+                    } label: {
+                        Label(model.phase.isConnected ? "Disconnect" : "Connect", systemImage: "antenna.radiowaves.left.and.right")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glassProminent)
 
-                    Button("Connect") {
-                        Task { await viewModel.connectAndListThreads() }
+                    Button {
+                        Task { await model.refreshServerState() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0.12, green: 0.62, blue: 0.47))
-
-                    Button("Connection") {
-                        showConnectionDetails = true
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                if viewModel.usageSnapshot == nil {
-                    StatusLineView(label: "Usage", status: viewModel.usageStatus)
-                }
-
-                if let limits = viewModel.rateLimitsSnapshot {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Rate limits")
-                            .font(.caption.weight(.semibold))
-                        RateLimitSummaryView(title: "5h", window: limits.fiveHour)
-                        RateLimitSummaryView(title: "Weekly", window: limits.weekly)
-                    }
-                } else {
-                    StatusLineView(label: "Rate limits", status: viewModel.rateLimitsStatus)
+                    .buttonStyle(.glass)
+                    .disabled(!model.phase.isConnected)
                 }
             }
         }
     }
 }
 
-struct ProjectsCardView: View {
-    @Bindable var viewModel: CodexMobileViewModel
+private struct ProjectRow: View {
+    let title: String
+    let subtitle: String
+    let isSelected: Bool
+    let action: () -> Void
 
     var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Projects")
-                    .font(.headline)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: isSelected ? "folder.fill" : "folder")
+                    .foregroundStyle(isSelected ? .blue : .secondary)
+                    .frame(width: 22)
 
-                if viewModel.projects.isEmpty {
-                    Text("Connect to load project folders (CWDs).")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(viewModel.projects) { project in
-                                ProjectChipView(
-                                    title: projectDisplayName(for: project.cwd),
-                                    count: project.threadCount,
-                                    isSelected: viewModel.selectedProjectCWD == project.cwd
-                                ) {
-                                    viewModel.selectProject(project.cwd)
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
-    }
-
-    private func projectDisplayName(for cwd: String) -> String {
-        if cwd == "Unknown CWD" {
-            return "Unknown Project"
-        }
-
-        let base = ContentViewFormatting.projectBaseName(from: cwd)
-        let duplicates = viewModel.projects.filter {
-            ContentViewFormatting.projectBaseName(from: $0.cwd) == base
-        }
-        guard duplicates.count > 1 else {
-            return base
-        }
-
-        let parent = URL(fileURLWithPath: cwd).deletingLastPathComponent().lastPathComponent
-        if parent.isEmpty {
-            return base
-        }
-        return "\(base) (\(parent))"
+        .buttonStyle(.plain)
     }
 }
 
-struct ThreadsCardView: View {
-    @Bindable var viewModel: CodexMobileViewModel
+private struct ThreadRow: View {
+    let thread: CodexThread
+    let isSelected: Bool
+    let action: () -> Void
 
     var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Threads")
-                    .font(.headline)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(thread.preview)
+                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                        .lineLimit(2)
 
-                if viewModel.filteredThreads.isEmpty {
-                    Text("No threads in this project.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(viewModel.filteredThreads) { thread in
-                        NavigationLink {
-                            ThreadConversationView(
-                                viewModel: viewModel,
-                                thread: thread,
-                                title: ContentViewFormatting.displayTitle(for: thread)
-                            )
-                            .onAppear {
-                                viewModel.selectThread(thread.id)
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(ContentViewFormatting.displayTitle(for: thread))
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
-                                    Text(thread.cwd ?? "Unknown CWD")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Text(thread.id.prefix(6))
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
+                    Spacer()
+
+                    if let updatedAt = thread.updatedAt {
+                        Text(updatedAt, format: .dateTime.month().day())
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
+
+                Text(ProjectPresentation.displayName(for: thread.cwd))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            .padding(.vertical, 4)
         }
+        .buttonStyle(.plain)
     }
 }

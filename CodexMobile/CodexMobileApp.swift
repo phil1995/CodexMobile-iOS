@@ -1,17 +1,12 @@
-//
-//  CodexMobileApp.swift
-//  CodexMobile
-//
-//  Created by Philipp Schmid on 21.02.26.
-//
-
 import SwiftUI
 
 @main
 struct CodexMobileApp: App {
+    @State private var model = CodexMobileViewModel()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(model: model)
         }
     }
 }

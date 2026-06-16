@@ -1,390 +1,456 @@
 import Foundation
 
-public enum CodexConnectionSessionState: String, Sendable {
-    case idle
-    case connecting
-    case connected
-    case failed
-}
-
-public struct CodexConnectionSessionSnapshot: Sendable {
-    public let endpoint: CodexWebSocketEndpoint
-    public let state: CodexConnectionSessionState
-    public let threads: [CodexThreadSummary]
-    public let conversations: [String: [CodexConversationTurn]]
-    public let timelines: [String: CodexConversationTimelineState]
-    public let conversationStatus: [String: String]
-    public let lastErrorDescription: String?
-
-    public init(
-        endpoint: CodexWebSocketEndpoint,
-        state: CodexConnectionSessionState,
-        threads: [CodexThreadSummary],
-        conversations: [String: [CodexConversationTurn]],
-        timelines: [String: CodexConversationTimelineState],
-        conversationStatus: [String: String],
-        lastErrorDescription: String?
-    ) {
-        self.endpoint = endpoint
-        self.state = state
-        self.threads = threads
-        self.conversations = conversations
-        self.timelines = timelines
-        self.conversationStatus = conversationStatus
-        self.lastErrorDescription = lastErrorDescription
+public actor CodexClient {
+    private struct RPCRequest: Encodable {
+        let jsonrpc = "2.0"
+        let id: Int?
+        let method: String
+        let params: JSONValue?
     }
-}
 
-public enum CodexConnectionSessionError: Error, LocalizedError {
-    case noAssistantResponse
+    private struct RPCResponse: Decodable {
+        let id: JSONValue?
+        let result: JSONValue?
+        let error: RPCError?
+        let method: String?
+        let params: JSONValue?
+    }
 
-    public var errorDescription: String? {
-        switch self {
-        case .noAssistantResponse:
-            return "Turn completed without any streamed or persisted assistant response"
+    public struct RPCError: Codable, Error, Equatable, Sendable {
+        public let code: Int?
+        public let message: String
+    }
+
+    public enum ClientError: LocalizedError, Sendable {
+        case invalidEndpoint
+        case disconnected
+        case missingResponse
+        case timeout(method: String)
+        case server(RPCError)
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidEndpoint:
+                return "The Codex server endpoint is invalid."
+            case .disconnected:
+                return "Codex server is not connected."
+            case .missingResponse:
+                return "Codex server returned an empty response."
+            case .timeout(let method):
+                return "Codex server request timed out: \(method)."
+            case .server(let error):
+                return error.message
+            }
         }
     }
-}
 
-public actor CodexConnectionSession {
-    private let endpoint: CodexWebSocketEndpoint
-    private let clientName: String
-    private let clientVersion: String
-    private let timeout: TimeInterval
-    private let client: CodexWebSocketRPCClient
+    public nonisolated let notifications: AsyncStream<CodexServerNotification>
 
-    private var didHandshake = false
-    private var state: CodexConnectionSessionState = .idle
-    private var threads: [CodexThreadSummary] = []
-    private var conversations: [String: [CodexConversationTurn]] = [:]
-    private var timelines: [String: CodexConversationTimelineState] = [:]
-    private var conversationStatus: [String: String] = [:]
-    private var lastErrorDescription: String?
+    private let notificationContinuation: AsyncStream<CodexServerNotification>.Continuation
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder.codex
 
-    public init(
-        endpoint: CodexWebSocketEndpoint,
-        clientName: String = "CodexConnectionSession",
-        clientVersion: String = "0.1.0",
-        timeout: TimeInterval = 6
-    ) throws {
-        self.endpoint = endpoint
-        self.clientName = clientName
-        self.clientVersion = clientVersion
-        self.timeout = timeout
-        self.client = try CodexWebSocketRPCClient(endpoint: endpoint, timeout: timeout)
+    private var webSocketTask: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var pendingResponses: [Int: CheckedContinuation<JSONValue, Error>] = [:]
+    private var timeoutTasks: [Int: Task<Void, Never>] = [:]
+    private var nextRequestID = 1
+    private var connectedEndpoint: CodexServerEndpoint?
+
+    public init() {
+        var continuation: AsyncStream<CodexServerNotification>.Continuation?
+        self.notifications = AsyncStream { streamContinuation in
+            continuation = streamContinuation
+        }
+        guard let continuation else {
+            fatalError("Could not create notification stream")
+        }
+        self.notificationContinuation = continuation
     }
 
     deinit {
-        let client = self.client
-        Task {
-            await client.close()
-        }
+        receiveTask?.cancel()
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        notificationContinuation.finish()
     }
 
-    public func snapshot() -> CodexConnectionSessionSnapshot {
-        CodexConnectionSessionSnapshot(
-            endpoint: endpoint,
-            state: state,
-            threads: threads,
-            conversations: conversations,
-            timelines: timelines,
-            conversationStatus: conversationStatus,
-            lastErrorDescription: lastErrorDescription
+    public func connect(to endpoint: CodexServerEndpoint) async throws {
+        guard let url = endpoint.webSocketURL else {
+            throw ClientError.invalidEndpoint
+        }
+
+        disconnect()
+
+        let request = URLRequest(url: url, timeoutInterval: 12)
+        let task = URLSession.shared.webSocketTask(with: request)
+        webSocketTask = task
+        connectedEndpoint = endpoint
+        task.resume()
+
+        receiveTask = Task { [weak self] in
+            await self?.receiveLoop()
+        }
+
+        _ = try await rpc(
+            method: "initialize",
+            params: [
+                "clientInfo": .object([
+                    "name": .string("CodexMobile"),
+                    "title": .string("Codex Mobile"),
+                    "version": .string("0.1.0")
+                ]),
+                "capabilities": .object([
+                    "experimentalApi": .bool(true)
+                ])
+            ],
+            timeout: 12
+        )
+        try await notify(method: "initialized", params: nil)
+    }
+
+    public func disconnect() {
+        receiveTask?.cancel()
+        receiveTask = nil
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        connectedEndpoint = nil
+        finishPending(with: ClientError.disconnected)
+    }
+
+    public func listModels(includeHidden: Bool = false) async throws -> [CodexModel] {
+        var allModels: [CodexModel] = []
+        var cursor: String?
+
+        repeat {
+            var params: [String: JSONValue] = [
+                "limit": .number(200),
+                "includeHidden": .bool(includeHidden)
+            ]
+            if let cursor {
+                params["cursor"] = .string(cursor)
+            }
+
+            let response = try await rpc(method: "model/list", params: params)
+            let page = try response.decoded(as: ModelListResponse.self)
+            allModels.append(contentsOf: page.data)
+            cursor = page.nextCursor
+        } while cursor?.isEmpty == false
+
+        return allModels
+    }
+
+    public func readConfig(cwd: String? = nil) async throws -> CodexConfigSnapshot {
+        var params: [String: JSONValue] = ["includeLayers": .bool(false)]
+        if let cwd, !cwd.isEmpty {
+            params["cwd"] = .string(cwd)
+        }
+        let response = try await rpc(method: "config/read", params: params)
+        return try response.decoded()
+    }
+
+    public func writeConfigValue(keyPath: String, value: JSONValue) async throws {
+        _ = try await rpc(
+            method: "config/value/write",
+            params: [
+                "keyPath": .string(keyPath),
+                "mergeStrategy": .string("upsert"),
+                "value": value
+            ]
         )
     }
 
-    public func connect() async throws {
-        if didHandshake {
+    public func setDefaults(model: String?, reasoningEffort: CodexReasoningEffort?) async throws {
+        if let model, !model.isEmpty {
+            try await writeConfigValue(keyPath: "model", value: .string(model))
+        }
+        if let reasoningEffort {
+            try await writeConfigValue(
+                keyPath: "model_reasoning_effort",
+                value: .string(reasoningEffort.rawValue)
+            )
+        }
+    }
+
+    public func listThreads(cwd: String? = nil) async throws -> [CodexThread] {
+        var allThreads: [CodexThread] = []
+        var cursor: String?
+        var seenCursors = Set<String>()
+
+        while true {
+            var params: [String: JSONValue] = [
+                "archived": .bool(false),
+                "sortKey": .string("updated_at"),
+                "limit": .number(200)
+            ]
+            if let cwd, !cwd.isEmpty {
+                params["cwd"] = .string(cwd)
+            }
+            if let cursor {
+                params["cursor"] = .string(cursor)
+            }
+
+            let response = try await rpc(method: "thread/list", params: params)
+            let page = try response.decoded(as: ThreadListResponse.self)
+            allThreads.append(contentsOf: page.data)
+
+            guard let nextCursor = page.nextCursor,
+                  !nextCursor.isEmpty,
+                  !seenCursors.contains(nextCursor) else {
+                break
+            }
+
+            seenCursors.insert(nextCursor)
+            cursor = nextCursor
+        }
+
+        return allThreads
+    }
+
+    public func listProjects() async throws -> [CodexProject] {
+        let threads = try await listThreads()
+        let grouped = Dictionary(grouping: threads) { $0.cwd }
+        return grouped.map { cwd, threads in
+            CodexProject(
+                cwd: cwd,
+                threadCount: threads.count,
+                updatedAt: threads.compactMap(\.updatedAt).max()
+            )
+        }
+        .sorted { lhs, rhs in
+            switch (lhs.updatedAt, rhs.updatedAt) {
+            case let (left?, right?):
+                return left > right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.cwd.localizedCaseInsensitiveCompare(rhs.cwd) == .orderedAscending
+            }
+        }
+    }
+
+    public func readThread(threadID: String) async throws -> CodexThread {
+        let response = try await rpc(
+            method: "thread/read",
+            params: [
+                "threadId": .string(threadID),
+                "includeTurns": .bool(true)
+            ]
+        )
+        return try response.decoded(as: ThreadReadResponse.self).thread
+    }
+
+    public func resumeThread(
+        threadID: String,
+        cwd: String?,
+        model: String?
+    ) async throws -> CodexSessionConfiguration {
+        var params: [String: JSONValue] = ["threadId": .string(threadID)]
+        if let cwd, !cwd.isEmpty {
+            params["cwd"] = .string(cwd)
+        }
+        if let model, !model.isEmpty {
+            params["model"] = .string(model)
+        }
+
+        let response = try await rpc(method: "thread/resume", params: params)
+        return try response.decoded()
+    }
+
+    public func startThread(
+        cwd: String?,
+        model: String?,
+        reasoningEffort: CodexReasoningEffort?
+    ) async throws -> CodexSessionConfiguration {
+        var params: [String: JSONValue] = ["ephemeral": .bool(false)]
+        if let cwd, !cwd.isEmpty {
+            params["cwd"] = .string(cwd)
+        }
+        if let model, !model.isEmpty {
+            params["model"] = .string(model)
+        }
+        if let reasoningEffort {
+            params["config"] = .object([
+                "model_reasoning_effort": .string(reasoningEffort.rawValue)
+            ])
+        }
+
+        let response = try await rpc(method: "thread/start", params: params)
+        return try response.decoded()
+    }
+
+    public func startTurn(
+        threadID: String,
+        text: String,
+        cwd: String?,
+        model: String?,
+        reasoningEffort: CodexReasoningEffort?
+    ) async throws -> CodexTurn {
+        var params: [String: JSONValue] = [
+            "threadId": .string(threadID),
+            "input": .array([
+                .object([
+                    "type": .string("text"),
+                    "text": .string(text)
+                ])
+            ])
+        ]
+        if let cwd, !cwd.isEmpty {
+            params["cwd"] = .string(cwd)
+        }
+        if let model, !model.isEmpty {
+            params["model"] = .string(model)
+        }
+        if let reasoningEffort {
+            params["effort"] = .string(reasoningEffort.rawValue)
+        }
+
+        let response = try await rpc(method: "turn/start", params: params, timeout: 45)
+        return try response.decoded(as: TurnStartResponse.self).turn
+    }
+
+    private func notify(method: String, params: [String: JSONValue]?) async throws {
+        guard let webSocketTask else {
+            throw ClientError.disconnected
+        }
+
+        let request = RPCRequest(id: nil, method: method, params: params.map(JSONValue.object))
+        let data = try encoder.encode(request)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ClientError.missingResponse
+        }
+        try await webSocketTask.send(.string(text))
+    }
+
+    private func rpc(
+        method: String,
+        params: [String: JSONValue]?,
+        timeout: TimeInterval = 30
+    ) async throws -> JSONValue {
+        guard webSocketTask != nil else {
+            throw ClientError.disconnected
+        }
+
+        let requestID = nextRequestID
+        nextRequestID += 1
+        let request = RPCRequest(id: requestID, method: method, params: params.map(JSONValue.object))
+
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingResponses[requestID] = continuation
+            timeoutTasks[requestID] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                await self?.failRequestIfPending(requestID, error: ClientError.timeout(method: method))
+            }
+
+            Task { [weak self] in
+                do {
+                    try await self?.send(request)
+                } catch {
+                    await self?.failRequestIfPending(requestID, error: error)
+                }
+            }
+        }
+    }
+
+    private func send(_ request: RPCRequest) async throws {
+        guard let webSocketTask else {
+            throw ClientError.disconnected
+        }
+
+        let data = try encoder.encode(request)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ClientError.missingResponse
+        }
+        try await webSocketTask.send(.string(text))
+    }
+
+    private func receiveLoop() async {
+        while !Task.isCancelled {
+            guard let webSocketTask else {
+                finishPending(with: ClientError.disconnected)
+                return
+            }
+
+            do {
+                let message = try await webSocketTask.receive()
+                try handle(message: message)
+            } catch {
+                finishPending(with: error)
+                return
+            }
+        }
+    }
+
+    private func handle(message: URLSessionWebSocketTask.Message) throws {
+        let data: Data
+        switch message {
+        case .data(let value):
+            data = value
+        case .string(let value):
+            data = Data(value.utf8)
+        @unknown default:
             return
         }
 
-        state = .connecting
-        do {
-            try await performHandshake(
-                clientName: clientName,
-                clientVersion: clientVersion,
-                using: client
-            )
-            didHandshake = true
-            state = .connected
-            lastErrorDescription = nil
-        } catch {
-            state = .failed
-            lastErrorDescription = error.localizedDescription
-            throw error
-        }
-    }
-
-    @discardableResult
-    public func refreshThreads(
-        limit: Int = 50,
-        archived: Bool = false,
-        sortKey: String = "updated_at",
-        resumeFirstThread: Bool = false
-    ) async throws -> [CodexThreadSummary] {
-        try await connect()
-
-        do {
-            let loadedThreads = try await client.listThreads(
-                limit: limit,
-                archived: archived,
-                sortKey: sortKey
-            )
-            threads = loadedThreads
-
-            if resumeFirstThread, let firstThreadID = loadedThreads.first?.id {
-                try await client.resumeThread(threadID: firstThreadID)
-            }
-
-            state = .connected
-            lastErrorDescription = nil
-            return loadedThreads
-        } catch {
-            state = .failed
-            lastErrorDescription = error.localizedDescription
-            throw error
-        }
-    }
-
-    @discardableResult
-    public func loadConversation(threadID: String) async throws -> [CodexConversationTurn] {
-        try await connect()
-        conversationStatus[threadID] = "Loading"
-
-        do {
-            let turns = try await client.readConversation(threadID: threadID)
-            conversations[threadID] = turns
-            applyTimelineAction(.setMessages(turns), for: threadID)
-            conversationStatus[threadID] = "Loaded (\(turns.count) turns)"
-            state = .connected
-            lastErrorDescription = nil
-            return turns
-        } catch {
-            conversationStatus[threadID] = "Failed (\(error.localizedDescription))"
-            state = .failed
-            lastErrorDescription = error.localizedDescription
-            throw error
-        }
-    }
-
-    @discardableResult
-    public func sendMessage(
-        threadID: String,
-        message: String,
-        onUpdate: (@Sendable ([CodexConversationTurn]) async -> Void)? = nil,
-        onThreadEvent: (@Sendable (CodexThreadStreamEvent) async -> Void)? = nil
-    ) async throws -> [CodexConversationTurn] {
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return conversations[threadID] ?? []
+        let response = try decoder.decode(RPCResponse.self, from: data)
+        if let method = response.method {
+            notificationContinuation.yield(CodexServerNotification(method: method, params: response.params))
+            return
         }
 
-        try await connect()
-        conversationStatus[threadID] = "Sending"
-
-        do {
-            let initialTurns = try await client.readConversation(threadID: threadID)
-            let accumulator = ConversationTurnAccumulator(initialTurns: initialTurns)
-
-            try await client.sendUserMessage(
-                threadID: threadID,
-                message: trimmed,
-                timeout: timeout,
-                requireTurnCompletion: true
-            ) { [weak self] event in
-                guard
-                    let self,
-                    case .agentMessageDelta(let payload) = event
-                else {
-                    return
-                }
-
-                await self.applyTimelineAction(
-                    .agentMessageDelta(itemID: payload.itemID, delta: payload.delta),
-                    for: threadID
-                )
-                let currentTurns = await accumulator.applyDelta(
-                    itemID: payload.itemID,
-                    delta: payload.delta
-                )
-                await self.storeConversation(
-                    currentTurns,
-                    for: threadID,
-                    status: "Streaming"
-                )
-                if let onUpdate {
-                    await onUpdate(currentTurns)
-                }
-            } onThreadEvent: { event in
-                await self.applyTimelineEvent(event, for: threadID)
-                await onThreadEvent?(event)
-            }
-
-            let streamedTurns = await accumulator.snapshotTurns()
-            let finalTurns = try await reconcileConversationAfterCompletedSend(
-                threadID: threadID,
-                initialTurns: initialTurns,
-                streamedTurns: streamedTurns
-            )
-            storeConversation(finalTurns, for: threadID, status: "Updated")
-            if let onUpdate {
-                await onUpdate(finalTurns)
-            }
-            lastErrorDescription = nil
-            state = .connected
-            return finalTurns
-        } catch {
-            conversationStatus[threadID] = "Failed (\(error.localizedDescription))"
-            state = .failed
-            lastErrorDescription = error.localizedDescription
-            throw error
-        }
-    }
-
-    public func close() async {
-        await client.close()
-        didHandshake = false
-        state = .idle
-    }
-
-    private func storeConversation(
-        _ turns: [CodexConversationTurn],
-        for threadID: String,
-        status: String
-    ) {
-        conversations[threadID] = turns
-        applyTimelineAction(.setMessages(turns), for: threadID)
-        conversationStatus[threadID] = status
-    }
-
-    private func reconcileConversationAfterCompletedSend(
-        threadID: String,
-        initialTurns: [CodexConversationTurn],
-        streamedTurns: [CodexConversationTurn]
-    ) async throws -> [CodexConversationTurn] {
-        for attempt in 0..<6 {
-            let turns = try await client.readConversation(threadID: threadID)
-            if Self.hasNewAssistantTurn(in: turns, comparedTo: initialTurns) {
-                return turns
-            }
-            if attempt < 5 {
-                try await Task.sleep(for: .milliseconds(500))
-            }
+        guard let id = response.id?.intValue else {
+            return
         }
 
-        if Self.hasNewAssistantTurn(in: streamedTurns, comparedTo: initialTurns) {
-            return streamedTurns
+        if let error = response.error {
+            failRequestIfPending(id, error: ClientError.server(error))
+            return
         }
 
-        throw CodexConnectionSessionError.noAssistantResponse
-    }
-
-    private static func hasNewAssistantTurn(
-        in turns: [CodexConversationTurn],
-        comparedTo baselineTurns: [CodexConversationTurn]
-    ) -> Bool {
-        let baselineIDs = Set(baselineTurns.map(\.id))
-        return turns.contains { turn in
-            !baselineIDs.contains(turn.id) && isAssistantTurn(turn)
+        guard let continuation = pendingResponses.removeValue(forKey: id) else {
+            return
         }
+        timeoutTasks[id]?.cancel()
+        timeoutTasks.removeValue(forKey: id)
+        continuation.resume(returning: response.result ?? .null)
     }
 
-    private static func isAssistantTurn(_ turn: CodexConversationTurn) -> Bool {
-        turn.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains("assistant")
-    }
-
-    private func applyTimelineEvent(
-        _ event: CodexThreadStreamEvent,
-        for threadID: String
-    ) {
-        switch event {
-        case .turnStarted:
-            applyTimelineAction(.turnStarted, for: threadID)
-        case .turnCompleted:
-            applyTimelineAction(.turnCompleted, for: threadID)
-        case .turnError:
-            applyTimelineAction(.turnErrored, for: threadID)
-        case .reasoningSummaryTextDelta(let payload):
-            applyTimelineAction(
-                .reasoningSummaryDelta(itemID: payload.itemID, delta: payload.delta),
-                for: threadID
-            )
-        case .reasoningSummaryBoundary(let payload):
-            applyTimelineAction(.reasoningSummaryBoundary(itemID: payload.itemID), for: threadID)
-        case .reasoningTextDelta(let payload):
-            applyTimelineAction(
-                .reasoningTextDelta(itemID: payload.itemID, delta: payload.delta),
-                for: threadID
-            )
-        case .planDelta(let payload):
-            applyTimelineAction(.planDelta(itemID: payload.itemID, delta: payload.delta), for: threadID)
-        case .turnPlanUpdated(let payload):
-            if let turnID = payload.turnID {
-                applyTimelineAction(
-                    .turnPlanUpdated(turnID: turnID, explanation: payload.explanation),
-                    for: threadID
-                )
-            }
-        case .commandOutputDelta(let payload):
-            applyTimelineAction(
-                .commandOutputDelta(itemID: payload.itemID, delta: payload.delta),
-                for: threadID
-            )
-        case .fileChangeOutputDelta(let payload):
-            applyTimelineAction(
-                .fileChangeOutputDelta(itemID: payload.itemID, delta: payload.delta),
-                for: threadID
-            )
-        case .terminalInteraction(let payload):
-            applyTimelineAction(
-                .terminalInteraction(itemID: payload.itemID, stdin: payload.stdin),
-                for: threadID
-            )
-        default:
-            break
+    private func failRequestIfPending(_ id: Int, error: Error) {
+        guard let continuation = pendingResponses.removeValue(forKey: id) else {
+            return
         }
+        timeoutTasks[id]?.cancel()
+        timeoutTasks.removeValue(forKey: id)
+        continuation.resume(throwing: error)
     }
 
-    private func applyTimelineAction(
-        _ action: CodexConversationTimelineAction,
-        for threadID: String
-    ) {
-        var timeline = timelines[threadID] ?? CodexConversationTimelineState()
-        codexReduceConversationTimeline(state: &timeline, action: action)
-        timelines[threadID] = timeline
+    private func finishPending(with error: Error) {
+        let continuations = pendingResponses
+        pendingResponses.removeAll()
+        timeoutTasks.values.forEach { $0.cancel() }
+        timeoutTasks.removeAll()
+
+        for continuation in continuations.values {
+            continuation.resume(throwing: error)
+        }
     }
 }
 
-private actor ConversationTurnAccumulator {
-    private var draftAssistantByItemID: [String: CodexConversationTurn]
-    private var currentTurns: [CodexConversationTurn]
+private struct ModelListResponse: Decodable {
+    let data: [CodexModel]
+    let nextCursor: String?
+}
 
-    init(initialTurns: [CodexConversationTurn]) {
-        self.currentTurns = initialTurns
-        self.draftAssistantByItemID = [:]
-    }
+private struct ThreadListResponse: Decodable {
+    let data: [CodexThread]
+    let nextCursor: String?
+}
 
-    func applyDelta(itemID: String, delta: String) -> [CodexConversationTurn] {
-        let existing = draftAssistantByItemID[itemID]
-        let updated = CodexConversationTurn(
-            id: itemID,
-            role: "assistant",
-            text: (existing?.text ?? "") + delta,
-            timestamp: existing?.timestamp
-        )
-        draftAssistantByItemID[itemID] = updated
+private struct ThreadReadResponse: Decodable {
+    let thread: CodexThread
+}
 
-        currentTurns.removeAll { $0.id == itemID }
-        currentTurns.append(updated)
-        return currentTurns
-    }
-
-    func replace(with turns: [CodexConversationTurn]) {
-        currentTurns = turns
-        draftAssistantByItemID.removeAll()
-    }
-
-    func snapshotTurns() -> [CodexConversationTurn] {
-        currentTurns
-    }
+private struct TurnStartResponse: Decodable {
+    let turn: CodexTurn
 }

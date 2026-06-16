@@ -1,297 +1,125 @@
 import Foundation
 
-public enum CodexConversationTimelineStreamKind: String, Sendable, Hashable, Codable {
+public enum CodexMessageRole: String, Equatable, Sendable {
+    case user
+    case assistant
     case reasoning
-    case plan
-    case command
-    case fileChange
+    case tool
+    case system
 }
 
-public struct CodexConversationTimelineStreamItem: Identifiable, Hashable, Sendable, Codable {
+public struct CodexMessage: Identifiable, Equatable, Sendable {
     public let id: String
-    public let kind: CodexConversationTimelineStreamKind
-    public var title: String
+    public var role: CodexMessageRole
+    public var title: String?
     public var text: String
-    public var detail: String?
+    public var status: String?
 
     public init(
         id: String,
-        kind: CodexConversationTimelineStreamKind,
-        title: String,
+        role: CodexMessageRole,
+        title: String? = nil,
         text: String,
-        detail: String? = nil
+        status: String? = nil
     ) {
         self.id = id
-        self.kind = kind
+        self.role = role
         self.title = title
         self.text = text
-        self.detail = detail
+        self.status = status
     }
 }
 
-public enum CodexConversationTimelineItem: Identifiable, Hashable, Sendable {
-    case message(CodexConversationTurn)
-    case stream(CodexConversationTimelineStreamItem)
-
-    public var id: String {
-        switch self {
-        case .message(let turn):
-            return "message-\(turn.id)"
-        case .stream(let item):
-            return "stream-\(item.id)"
+public enum CodexConversationTimeline {
+    public static func messages(from thread: CodexThread) -> [CodexMessage] {
+        thread.turns.flatMap { turn in
+            turn.items.compactMap { message(from: $0, turnID: turn.id) }
         }
     }
-}
 
-public enum CodexThreadPresentationState: String, Sendable, Hashable, Codable {
-    case idle
-    case thinking
-    case streaming
-}
-
-public struct CodexThreadLivePresentationState: Sendable, Hashable, Codable {
-    public var state: CodexThreadPresentationState
-    public var reasoningLabel: String?
-
-    public init(
-        state: CodexThreadPresentationState = .idle,
-        reasoningLabel: String? = nil
-    ) {
-        self.state = state
-        self.reasoningLabel = reasoningLabel
-    }
-}
-
-public struct CodexConversationTimelineState: Sendable, Hashable, Codable {
-    public var messages: [CodexConversationTurn]
-    public var streamItems: [CodexConversationTimelineStreamItem]
-    public var livePresentation: CodexThreadLivePresentationState
-
-    public init(
-        messages: [CodexConversationTurn] = [],
-        streamItems: [CodexConversationTimelineStreamItem] = [],
-        livePresentation: CodexThreadLivePresentationState = .init()
-    ) {
-        self.messages = messages
-        self.streamItems = streamItems
-        self.livePresentation = livePresentation
-    }
-
-    public var items: [CodexConversationTimelineItem] {
-        let messageIDs = Set(messages.map(\.id))
-        let visibleStreamItems = streamItems.filter { !messageIDs.contains($0.id) }
-        return messages.map(CodexConversationTimelineItem.message)
-            + visibleStreamItems.map(CodexConversationTimelineItem.stream)
-    }
-}
-
-public enum CodexConversationTimelineAction: Sendable {
-    case setMessages([CodexConversationTurn])
-    case turnStarted
-    case turnCompleted
-    case turnErrored
-    case agentMessageDelta(itemID: String, delta: String)
-    case reasoningSummaryDelta(itemID: String, delta: String)
-    case reasoningSummaryBoundary(itemID: String)
-    case reasoningTextDelta(itemID: String, delta: String)
-    case planDelta(itemID: String, delta: String)
-    case turnPlanUpdated(turnID: String, explanation: String?)
-    case commandOutputDelta(itemID: String, delta: String)
-    case fileChangeOutputDelta(itemID: String, delta: String)
-    case terminalInteraction(itemID: String, stdin: String)
-}
-
-public func codexReduceConversationTimeline(
-    state: inout CodexConversationTimelineState,
-    action: CodexConversationTimelineAction
-) {
-    switch action {
-    case .setMessages(let messages):
-        state.messages = messages
-
-    case .turnStarted:
-        state.livePresentation = .init(state: .thinking)
-
-    case .turnCompleted, .turnErrored:
-        state.livePresentation = .init()
-
-    case .agentMessageDelta(let itemID, let delta):
-        upsertAssistantMessage(
-            id: itemID,
-            delta: delta,
-            into: &state
-        )
-
-    case .reasoningSummaryDelta(let itemID, let delta):
-        upsert(
-            id: itemID,
-            kind: .reasoning,
-            title: "Thinking",
-            text: delta,
-            detail: nil,
-            into: &state,
-            appendToText: false,
-            appendToTitle: true
-        )
-        state.livePresentation.state = .thinking
-        state.livePresentation.reasoningLabel = normalizedReasoningLabel(
-            currentStreamItem(id: itemID, in: state.streamItems)?.title ?? delta
-        )
-
-    case .reasoningSummaryBoundary(let itemID):
-        guard let index = state.streamItems.firstIndex(where: { $0.id == itemID }) else {
-            return
-        }
-        if !state.streamItems[index].text.hasSuffix("\n\n") {
-            state.streamItems[index].text += "\n\n"
+    public static func message(from item: JSONValue, turnID: String) -> CodexMessage? {
+        guard let object = item.objectValue else {
+            return nil
         }
 
-    case .reasoningTextDelta(let itemID, let delta):
-        upsert(
-            id: itemID,
-            kind: .reasoning,
-            title: "Thinking",
-            text: delta,
-            detail: nil,
-            into: &state,
-            appendToText: true
-        )
-        state.livePresentation.state = .thinking
+        let type = object["type"]?.stringValue ?? "item"
+        let id = object["id"]?.stringValue ?? "\(turnID)-\(type)-\(abs(object.description.hashValue))"
+        let status = object["status"]?.stringValue
 
-    case .planDelta(let itemID, let delta):
-        upsert(
-            id: itemID,
-            kind: .plan,
-            title: "Plan",
-            text: delta,
-            detail: nil,
-            into: &state,
-            appendToText: true
-        )
-        state.livePresentation.state = .thinking
+        switch type {
+        case "userMessage":
+            let text = object["content"]?.arrayValue?
+                .compactMap(extractText(from:))
+                .joined(separator: "\n\n") ?? ""
+            return text.isEmpty ? nil : CodexMessage(id: id, role: .user, text: text, status: status)
 
-    case .turnPlanUpdated(let turnID, let explanation):
-        upsert(
-            id: turnID,
-            kind: .plan,
-            title: "Plan",
-            text: explanation ?? "",
-            detail: "Updated",
-            into: &state,
-            appendToText: false
-        )
+        case "agentMessage":
+            let text = object["text"]?.stringValue ?? ""
+            return text.isEmpty ? nil : CodexMessage(id: id, role: .assistant, text: text, status: status)
 
-    case .commandOutputDelta(let itemID, let delta):
-        upsert(
-            id: itemID,
-            kind: .command,
-            title: "Command Output",
-            text: delta,
-            detail: nil,
-            into: &state,
-            appendToText: true
-        )
-        state.livePresentation.state = .thinking
+        case "reasoning":
+            let summary = object["summary"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            let content = object["content"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            let text = (summary + content).joined(separator: "\n")
+            return text.isEmpty ? nil : CodexMessage(id: id, role: .reasoning, title: "Reasoning", text: text, status: status)
 
-    case .fileChangeOutputDelta(let itemID, let delta):
-        upsert(
-            id: itemID,
-            kind: .fileChange,
-            title: "File Changes",
-            text: delta,
-            detail: nil,
-            into: &state,
-            appendToText: true
-        )
-        state.livePresentation.state = .thinking
+        case "plan":
+            let text = object["text"]?.stringValue ?? ""
+            return text.isEmpty ? nil : CodexMessage(id: id, role: .assistant, title: "Plan", text: text, status: status)
 
-    case .terminalInteraction(let itemID, let stdin):
-        upsert(
-            id: itemID,
-            kind: .command,
-            title: "Terminal Input",
-            text: stdin,
-            detail: "Awaiting input",
-            into: &state,
-            appendToText: true
-        )
-    }
-}
+        case "commandExecution":
+            let command = object["command"]?.stringValue ?? "Command"
+            let output = object["aggregatedOutput"]?.stringValue
+            let text = [command, output].compactMap { value in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }.joined(separator: "\n\n")
+            return CodexMessage(id: id, role: .tool, title: "Command", text: text, status: status)
 
-private func upsert(
-    id: String,
-    kind: CodexConversationTimelineStreamKind,
-    title: String,
-    text: String,
-    detail: String?,
-    into state: inout CodexConversationTimelineState,
-    appendToText: Bool,
-    appendToTitle: Bool = false
-) {
-    if let index = state.streamItems.firstIndex(where: { $0.id == id }) {
-        if appendToTitle {
-            state.streamItems[index].title += title
-        } else if state.streamItems[index].title.isEmpty {
-            state.streamItems[index].title = title
+        case "fileChange":
+            let count = object["changes"]?.arrayValue?.count ?? 0
+            return CodexMessage(id: id, role: .tool, title: "Files", text: "\(count) file change(s)", status: status)
+
+        case "mcpToolCall":
+            let server = object["server"]?.stringValue
+            let tool = object["tool"]?.stringValue ?? "Tool"
+            let text = [server, tool].compactMap { $0 }.joined(separator: " / ")
+            return CodexMessage(id: id, role: .tool, title: "Tool", text: text, status: status)
+
+        case "webSearch":
+            let query = object["query"]?.stringValue ?? "Web search"
+            return CodexMessage(id: id, role: .tool, title: "Search", text: query, status: status)
+
+        default:
+            guard let text = extractText(from: item), !text.isEmpty else {
+                return nil
+            }
+            return CodexMessage(id: id, role: .system, title: type, text: text, status: status)
         }
-        if appendToText {
-            state.streamItems[index].text += text
-        } else if !text.isEmpty {
-            state.streamItems[index].text = text
+    }
+
+    public static func extractText(from value: JSONValue) -> String? {
+        switch value {
+        case .string(let text):
+            return text
+        case .number, .bool, .null:
+            return nil
+        case .array(let values):
+            let text = values.compactMap(extractText(from:)).joined(separator: "\n")
+            return text.isEmpty ? nil : text
+        case .object(let object):
+            for key in ["text", "output", "message", "review", "query"] {
+                if let text = object[key]?.stringValue, !text.isEmpty {
+                    return text
+                }
+            }
+            if let content = object["content"] {
+                return extractText(from: content)
+            }
+            if let result = object["result"] {
+                return extractText(from: result)
+            }
+            return nil
         }
-        if let detail {
-            state.streamItems[index].detail = detail
-        }
-        return
     }
-
-    state.streamItems.append(
-        .init(id: id, kind: kind, title: title, text: text, detail: detail)
-    )
-}
-
-private func upsertAssistantMessage(
-    id: String,
-    delta: String,
-    into state: inout CodexConversationTimelineState
-) {
-    state.streamItems.removeAll { $0.id == id }
-
-    if let index = state.messages.firstIndex(where: { $0.id == id }) {
-        let existing = state.messages[index]
-        state.messages[index] = .init(
-            id: existing.id,
-            role: existing.role,
-            text: existing.text + delta,
-            timestamp: existing.timestamp
-        )
-        return
-    }
-
-    state.messages.append(
-        .init(
-            id: id,
-            role: "assistant",
-            text: delta,
-            timestamp: nil
-        )
-    )
-}
-
-private func currentStreamItem(
-    id: String,
-    in items: [CodexConversationTimelineStreamItem]
-) -> CodexConversationTimelineStreamItem? {
-    items.first(where: { $0.id == id })
-}
-
-private func normalizedReasoningLabel(_ text: String) -> String? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-        return nil
-    }
-    if let firstLine = trimmed.split(separator: "\n").first {
-        return String(firstLine)
-    }
-    return trimmed
 }

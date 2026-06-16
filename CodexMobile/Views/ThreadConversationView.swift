@@ -1,318 +1,231 @@
-import SwiftUI
 import CodexConnectionKit
-
-// MARK: - Conversation
+import SwiftUI
 
 struct ThreadConversationView: View {
-    @Bindable var viewModel: CodexMobileViewModel
-    let thread: SessionThread
-    let title: String
-
-    @State private var draftMessage: String = ""
-
-    private var conversationStatus: String {
-        viewModel.conversationStatus(for: thread.id)
-    }
-
-    private var isSendingMessage: Bool {
-        viewModel.isSendingMessage(for: thread.id)
-    }
-
-    private var isConversationLoading: Bool {
-        conversationStatus.localizedCaseInsensitiveContains("loading")
-    }
-
-    private var items: [ConversationListItem] {
-        viewModel.conversationItems(for: thread.id)
-    }
-
-    private var livePresentation: ThreadLivePresentationState {
-        viewModel.livePresentationState(for: thread.id)
-    }
-
-    private var canSend: Bool {
-        !isSendingMessage && !draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    @Bindable var model: CodexMobileViewModel
 
     var body: some View {
-        ZStack {
-            CodexBackgroundGradient()
+        NavigationStack {
+            ZStack {
+                Color(.systemGroupedBackground)
+                    .ignoresSafeArea()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ConversationStatusBannerView(
-                        status: conversationStatus,
-                        isLoading: isConversationLoading
-                    )
-                    ConversationTurnsListView(
-                        items: items,
-                        isLoading: isConversationLoading,
-                        livePresentation: livePresentation
-                    )
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
-            }
-            .defaultScrollAnchor(.bottom)
-        }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if isConversationLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Button {
-                        Task {
-                            await viewModel.loadConversation(for: thread.id, forceReload: true)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-            }
-        }
-        .task(id: thread.id) {
-            await viewModel.loadConversation(for: thread.id)
-        }
-        .safeAreaBar(edge: .bottom) {
-            MessageComposerView(
-                draftMessage: $draftMessage,
-                isSendingMessage: isSendingMessage,
-                canSend: canSend,
-                onSend: sendDraft
-            )
-        }
-    }
+                VStack(spacing: 0) {
+                    ConversationControlBar(model: model)
+                        .padding(.horizontal)
+                        .padding(.top, 8)
 
-    private func sendDraft() {
-        let trimmed = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSendingMessage else {
-            return
-        }
-
-        draftMessage = ""
-
-        Task {
-            do {
-                try await viewModel.sendMessage(trimmed, for: thread.id)
-            } catch {
-                // Keep user input visible for retry when send fails.
-                if draftMessage.isEmpty {
-                    draftMessage = trimmed
-                }
-            }
-        }
-    }
-}
-
-struct ConversationStatusBannerView: View {
-    let status: String
-    let isLoading: Bool
-
-    var body: some View {
-        Group {
-            if isLoading {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Loading conversation…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
-            } else if status.localizedCaseInsensitiveContains("failed") {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-        }
-    }
-}
-
-struct ConversationTurnsListView: View {
-    let items: [ConversationListItem]
-    let isLoading: Bool
-    let livePresentation: ThreadLivePresentationState
-
-    private var visibleItems: [ConversationListItem] {
-        items.filter { item in
-            guard case .stream(let streamItem) = item else {
-                return true
-            }
-            return streamItem.kind != .reasoning
-        }
-    }
-
-    var body: some View {
-        Group {
-            if visibleItems.isEmpty, !isLoading, livePresentation.state != .thinking {
-                Text("No messages yet.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(visibleItems) { item in
-                        ConversationListRow(item: item)
-                    }
-                    if livePresentation.state == .thinking {
-                        BottomThinkingRow()
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct ConversationListRow: View {
-    let item: ConversationListItem
-
-    var body: some View {
-        switch item {
-        case .message(let turn):
-            ConversationTurnBubbleView(turn: turn)
-        case .stream(let streamItem):
-            ConversationStreamItemCardView(item: streamItem)
-        }
-    }
-}
-
-struct ConversationTurnBubbleView: View {
-    let turn: ConversationTurn
-
-    private var isUser: Bool {
-        turn.role.lowercased().contains("user")
-    }
-
-    var body: some View {
-        VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-            if let timestamp = turn.timestamp {
-                Text(timestamp)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(turn.text)
-                .font(.subheadline)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
-                .background(
-                    isUser
-                    ? AnyShapeStyle(Color(red: 0.10, green: 0.55, blue: 0.43).opacity(0.30))
-                    : AnyShapeStyle(.ultraThinMaterial),
-                    in: RoundedRectangle(cornerRadius: 14)
-                )
-        }
-    }
-}
-
-struct ConversationStreamItemCardView: View {
-    let item: ConversationStreamItem
-
-    private var iconName: String {
-        switch item.kind {
-        case .reasoning:
-            return "brain.head.profile"
-        case .plan:
-            return "list.bullet.clipboard"
-        case .command:
-            return "terminal"
-        case .fileChange:
-            return "doc.text"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: iconName)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(item.title)
-                    .font(.caption.weight(.semibold))
-                if let detail = item.detail, !detail.isEmpty {
-                    Spacer()
-                    Text(detail)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if !item.text.isEmpty {
-                Text(item.text)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-struct MessageComposerView: View {
-    @Binding var draftMessage: String
-    let isSendingMessage: Bool
-    let canSend: Bool
-    let onSend: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            TextField("Message", text: $draftMessage, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled(true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(.clear, in: RoundedRectangle(cornerRadius: 14))
-                .onSubmit(onSend)
-                .submitLabel(.send)
-                .disabled(isSendingMessage)
-
-            Button(action: onSend) {
-                Group {
-                    if isSendingMessage {
-                        ProgressView()
-                            .controlSize(.small)
+                    if model.messages.isEmpty {
+                        EmptyChatView(model: model)
                     } else {
-                        Image(systemName: "paperplane.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                        MessageList(messages: model.messages)
                     }
                 }
-                .foregroundStyle(canSend ? .white : .secondary)
-                .frame(width: 38, height: 38)
-                .background(
-                    canSend
-                    ? Color(red: 0.10, green: 0.55, blue: 0.43)
-                    : Color.secondary.opacity(0.22),
-                    in: Circle()
-                )
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
+            .navigationTitle(model.selectedThread?.preview ?? "Chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                ComposerBar(model: model)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(.white.opacity(0.28), lineWidth: 0.8)
+    }
+}
+
+private struct ConversationControlBar: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        GlassPanel {
+            ViewThatFits {
+                HStack(spacing: 10) {
+                    ProjectMenu(model: model)
+                    ModelMenu(model: model)
+                    ReasoningMenu(model: model)
+                    Spacer(minLength: 8)
+                    NewChatButton(model: model)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        ProjectMenu(model: model)
+                        Spacer()
+                        NewChatButton(model: model)
+                    }
+                    HStack {
+                        ModelMenu(model: model)
+                        ReasoningMenu(model: model)
+                    }
+                }
+            }
         }
-        .shadow(color: .black.opacity(0.12), radius: 16, x: 0, y: 6)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.clear)
+    }
+}
+
+private struct ProjectMenu: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        Menu {
+            Button("All Projects") {
+                Task { await model.selectProject(nil) }
+            }
+
+            ForEach(model.projects) { project in
+                Button(ProjectPresentation.displayName(for: project.cwd)) {
+                    Task { await model.selectProject(project.cwd) }
+                }
+            }
+        } label: {
+            Label(projectTitle, systemImage: "folder")
+                .lineLimit(1)
+        }
+        .buttonStyle(.glass)
+    }
+
+    private var projectTitle: String {
+        guard let cwd = model.selectedProjectCWD else {
+            return "All Projects"
+        }
+        return ProjectPresentation.displayName(for: cwd)
+    }
+}
+
+private struct ModelMenu: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        Menu {
+            ForEach(model.models) { item in
+                Button(item.displayName) {
+                    Task { await model.selectModel(item) }
+                }
+            }
+        } label: {
+            Label(model.selectedModel?.displayName ?? "Model", systemImage: "cpu")
+                .lineLimit(1)
+        }
+        .buttonStyle(.glass)
+        .disabled(model.models.isEmpty)
+    }
+}
+
+private struct ReasoningMenu: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        Menu {
+            ForEach(model.reasoningOptions) { effort in
+                Button(effort.displayName) {
+                    Task { await model.selectReasoning(effort) }
+                }
+            }
+        } label: {
+            Label(model.selectedReasoning.displayName, systemImage: "brain")
+                .lineLimit(1)
+        }
+        .buttonStyle(.glass)
+    }
+}
+
+private struct NewChatButton: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        Button {
+            Task { await model.startNewChat() }
+        } label: {
+            Image(systemName: "square.and.pencil")
+        }
+        .buttonStyle(.glassProminent)
+    }
+}
+
+private struct EmptyChatView: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+
+            Image(systemName: model.phase.isConnected ? "text.bubble" : "antenna.radiowaves.left.and.right.slash")
+                .font(.system(size: 42, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            Text(model.phase.isConnected ? "No Chat" : "Offline")
+                .font(.title2.weight(.semibold))
+
+            Button {
+                Task {
+                    if model.phase.isConnected {
+                        await model.startNewChat()
+                    } else {
+                        await model.scanAndConnect()
+                    }
+                }
+            } label: {
+                Label(model.phase.isConnected ? "New Chat" : "Connect", systemImage: model.phase.isConnected ? "square.and.pencil" : "antenna.radiowaves.left.and.right")
+            }
+            .buttonStyle(.glassProminent)
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct MessageList: View {
+    let messages: [CodexMessage]
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(messages) { message in
+                        MessageBubble(message: message)
+                            .id(message.id)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.top, 14)
+                .padding(.bottom, 112)
+            }
+            .onChange(of: messages.last?.id) { _, id in
+                guard let id else {
+                    return
+                }
+                withAnimation(.snappy(duration: 0.25)) {
+                    proxy.scrollTo(id, anchor: .bottom)
+                }
+            }
+        }
+    }
+}
+
+private struct ComposerBar: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        GlassPanel {
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("Message", text: $model.composerText, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...5)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        Task { await model.sendComposerMessage() }
+                    }
+
+                Button {
+                    Task { await model.sendComposerMessage() }
+                } label: {
+                    Image(systemName: model.isSending ? "hourglass" : "arrow.up")
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isSending)
+            }
+        }
     }
 }
