@@ -5,54 +5,79 @@ struct DashboardView: View {
     @Bindable var model: CodexMobileViewModel
 
     var body: some View {
-        List {
-            Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
                 ServerControls(model: model)
-            }
-            .listRowBackground(Color.clear)
 
-            Section("Projects") {
-                ProjectRow(
-                    title: "All Projects",
-                    subtitle: "\(model.threads.count) chats",
-                    isSelected: model.selectedProjectCWD == nil
-                ) {
-                    Task { await model.selectProject(nil) }
-                }
-
-                ForEach(model.projects) { project in
+                SidebarSection(title: "Projects") {
                     ProjectRow(
-                        title: ProjectPresentation.displayName(for: project.cwd),
-                        subtitle: "\(project.threadCount) chats",
-                        isSelected: model.selectedProjectCWD == project.cwd
+                        title: "All Projects",
+                        subtitle: "\(model.threads.count) chats",
+                        isSelected: model.selectedProjectCWD == nil
                     ) {
-                        Task { await model.selectProject(project.cwd) }
+                        Task { await model.selectProject(nil) }
+                    }
+
+                    ForEach(model.projects) { project in
+                        ProjectRow(
+                            title: ProjectPresentation.displayName(for: project.cwd),
+                            subtitle: "\(project.threadCount) chats",
+                            isSelected: model.selectedProjectCWD == project.cwd
+                        ) {
+                            Task { await model.selectProject(project.cwd) }
+                        }
+                    }
+                }
+
+                SidebarSection(title: "Chats") {
+                    Button {
+                        Task { await model.startNewChat() }
+                    } label: {
+                        Label("New Chat", systemImage: "square.and.pencil")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.glass)
+
+                    ForEach(model.visibleThreads) { thread in
+                        ThreadRow(
+                            thread: thread,
+                            isSelected: model.selectedThreadID == thread.id
+                        ) {
+                            Task { await model.selectThread(thread) }
+                        }
                     }
                 }
             }
-
-            Section("Chats") {
-                Button {
-                    Task { await model.startNewChat() }
-                } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
-                }
-
-                ForEach(model.visibleThreads) { thread in
-                    ThreadRow(
-                        thread: thread,
-                        isSelected: model.selectedThreadID == thread.id
-                    ) {
-                        Task { await model.selectThread(thread) }
-                    }
-                }
-            }
+            .padding(.horizontal)
+            .padding(.vertical, 14)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .background(Color(.systemGroupedBackground))
         .refreshable {
             await model.refreshServerState()
+        }
+    }
+}
+
+private struct SidebarSection<Content: View>: View {
+    let title: LocalizedStringKey
+    let content: Content
+
+    init(title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 12) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct ContentView: View {
@@ -11,8 +12,15 @@ struct ContentView: View {
             ThreadConversationView(model: model)
         }
         .task {
+            guard !isRunningPreview else {
+                return
+            }
             await model.bootstrap()
         }
+    }
+
+    private var isRunningPreview: Bool {
+        ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
     }
 }
 

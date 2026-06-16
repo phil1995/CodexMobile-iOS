@@ -114,9 +114,9 @@ public struct CodexServerEndpoint: Identifiable, Hashable, Sendable {
     }
 }
 
-@MainActor
-public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate, @unchecked Sendable {
     private let browser = NetServiceBrowser()
+    private let lock = NSLock()
     private var services: [NetService] = []
     private var endpoints: [CodexServerEndpoint] = []
     private var continuation: CheckedContinuation<[CodexServerEndpoint], Never>?
@@ -128,24 +128,27 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
 
     public func discover(timeout: TimeInterval = 4) async -> [CodexServerEndpoint] {
         stop()
-        services = []
-        endpoints = []
+        resetDiscoveryState()
 
         return await withCheckedContinuation { continuation in
-            self.continuation = continuation
+            setContinuation(continuation)
+
             browser.searchForServices(ofType: "_codexmobile._tcp.", inDomain: "local.")
 
-            Task { @MainActor in
+            Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                self.finish()
+                self?.finish()
             }
         }
     }
 
     public func stop() {
         browser.stop()
+        lock.lock()
         services.forEach { $0.stop() }
+        services = []
         continuation = nil
+        lock.unlock()
     }
 
     public nonisolated func netServiceBrowser(
@@ -153,37 +156,57 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
         didFind service: NetService,
         moreComing: Bool
     ) {
-        Task { @MainActor in
-            services.append(service)
-            service.delegate = self
-            service.resolve(withTimeout: 3)
-        }
+        lock.lock()
+        services.append(service)
+        lock.unlock()
+
+        service.delegate = self
+        service.resolve(withTimeout: 3)
     }
 
     public nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
-        Task { @MainActor in
-            guard sender.port > 0 else {
-                return
-            }
-
-            let host = (sender.hostName ?? sender.name)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            let endpoint = CodexServerEndpoint(name: sender.name, host: host, port: sender.port)
-            guard !endpoints.contains(where: { $0.id == endpoint.id }) else {
-                return
-            }
-            endpoints.append(endpoint)
-        }
-    }
-
-    private func finish() {
-        guard let continuation else {
+        guard sender.port > 0 else {
             return
         }
 
-        browser.stop()
+        let host = (sender.hostName ?? sender.name)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let endpoint = CodexServerEndpoint(name: sender.name, host: host, port: sender.port)
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard !endpoints.contains(where: { $0.id == endpoint.id }) else {
+            return
+        }
+        endpoints.append(endpoint)
+    }
+
+    private func resetDiscoveryState() {
+        lock.lock()
+        services = []
+        endpoints = []
+        lock.unlock()
+    }
+
+    private func setContinuation(_ continuation: CheckedContinuation<[CodexServerEndpoint], Never>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    private func finish() {
+        lock.lock()
+        guard let continuation else {
+            lock.unlock()
+            return
+        }
+
+        let resolvedEndpoints = endpoints.sorted { $0.name < $1.name }
         self.continuation = nil
-        continuation.resume(returning: endpoints.sorted { $0.name < $1.name })
+        lock.unlock()
+
+        browser.stop()
+        continuation.resume(returning: resolvedEndpoints)
     }
 }
 

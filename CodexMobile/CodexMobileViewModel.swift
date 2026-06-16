@@ -183,7 +183,7 @@ final class CodexMobileViewModel {
     }
 
     func startNewChat() async {
-        guard phase.isConnected else {
+        if !phase.isConnected {
             await scanAndConnect()
             guard phase.isConnected else {
                 return
