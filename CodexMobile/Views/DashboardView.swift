@@ -3,11 +3,45 @@ import SwiftUI
 
 struct DashboardView: View {
     @Bindable var model: CodexMobileViewModel
+    let showConversation: @MainActor () -> Void
+
+    init(
+        model: CodexMobileViewModel,
+        showConversation: @escaping @MainActor () -> Void = {}
+    ) {
+        self.model = model
+        self.showConversation = showConversation
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 ServerControls(model: model)
+
+                SidebarSection(title: "Chats") {
+                    Button {
+                        Task { @MainActor in
+                            await model.startNewChat()
+                            showConversation()
+                        }
+                    } label: {
+                        Label("New Chat", systemImage: "square.and.pencil")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.glass)
+
+                    ForEach(model.visibleThreads) { thread in
+                        ThreadRow(
+                            thread: thread,
+                            isSelected: model.selectedThreadID == thread.id
+                        ) {
+                            Task { @MainActor in
+                                await model.selectThread(thread)
+                                showConversation()
+                            }
+                        }
+                    }
+                }
 
                 SidebarSection(title: "Projects") {
                     ProjectRow(
@@ -25,25 +59,6 @@ struct DashboardView: View {
                             isSelected: model.selectedProjectCWD == project.cwd
                         ) {
                             Task { await model.selectProject(project.cwd) }
-                        }
-                    }
-                }
-
-                SidebarSection(title: "Chats") {
-                    Button {
-                        Task { await model.startNewChat() }
-                    } label: {
-                        Label("New Chat", systemImage: "square.and.pencil")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.glass)
-
-                    ForEach(model.visibleThreads) { thread in
-                        ThreadRow(
-                            thread: thread,
-                            isSelected: model.selectedThreadID == thread.id
-                        ) {
-                            Task { await model.selectThread(thread) }
                         }
                     }
                 }

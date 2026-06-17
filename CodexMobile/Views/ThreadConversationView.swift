@@ -3,32 +3,50 @@ import SwiftUI
 
 struct ThreadConversationView: View {
     @Bindable var model: CodexMobileViewModel
+    let showSidebar: @MainActor () -> Void
+
+    init(
+        model: CodexMobileViewModel,
+        showSidebar: @escaping @MainActor () -> Void = {}
+    ) {
+        self.model = model
+        self.showSidebar = showSidebar
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color(.systemGroupedBackground)
-                    .ignoresSafeArea()
+        ZStack {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    ConversationControlBar(model: model)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
+            VStack(spacing: 0) {
+                ConversationControlBar(model: model)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
 
-                    if model.messages.isEmpty {
-                        EmptyChatView(model: model)
-                    } else {
-                        MessageList(messages: model.messages)
-                    }
+                if model.messages.isEmpty {
+                    EmptyChatView(model: model)
+                } else {
+                    MessageList(messages: model.messages)
                 }
             }
-            .navigationTitle(model.selectedThread?.preview ?? "Chat")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
-                ComposerBar(model: model)
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
+        }
+        .navigationTitle(model.selectedThread?.preview ?? "Chat")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    showSidebar()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("Show Sidebar")
             }
+        }
+        .safeAreaInset(edge: .bottom) {
+            ComposerBar(model: model)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
         }
     }
 }
