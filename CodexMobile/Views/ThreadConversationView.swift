@@ -3,15 +3,6 @@ import SwiftUI
 
 struct ThreadConversationView: View {
     @Bindable var model: CodexMobileViewModel
-    let showSidebar: @MainActor () -> Void
-
-    init(
-        model: CodexMobileViewModel,
-        showSidebar: @escaping @MainActor () -> Void = {}
-    ) {
-        self.model = model
-        self.showSidebar = showSidebar
-    }
 
     var body: some View {
         ZStack {
@@ -19,10 +10,6 @@ struct ThreadConversationView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                ConversationControlBar(model: model)
-                    .padding(.horizontal)
-                    .padding(.top, 8)
-
                 if model.messages.isEmpty {
                     EmptyChatView(model: model)
                 } else {
@@ -30,18 +17,12 @@ struct ThreadConversationView: View {
                 }
             }
         }
-        .navigationTitle(model.selectedThread?.preview ?? "Chat")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    showSidebar()
-                } label: {
-                    Image(systemName: "sidebar.left")
-                }
-                .buttonStyle(.glass)
-                .accessibilityLabel("Show Sidebar")
-            }
+            ConversationNavigationToolbar(
+                title: chatTitle,
+                subtitle: projectTitle
+            )
         }
         .safeAreaInset(edge: .bottom) {
             ComposerBar(model: model)
@@ -49,114 +30,39 @@ struct ThreadConversationView: View {
                 .padding(.bottom, 8)
         }
     }
-}
 
-private struct ConversationControlBar: View {
-    @Bindable var model: CodexMobileViewModel
-
-    var body: some View {
-        GlassPanel {
-            ViewThatFits {
-                HStack(spacing: 10) {
-                    ProjectMenu(model: model)
-                    ModelMenu(model: model)
-                    ReasoningMenu(model: model)
-                    Spacer(minLength: 8)
-                    NewChatButton(model: model)
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        ProjectMenu(model: model)
-                        Spacer()
-                        NewChatButton(model: model)
-                    }
-                    HStack {
-                        ModelMenu(model: model)
-                        ReasoningMenu(model: model)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct ProjectMenu: View {
-    @Bindable var model: CodexMobileViewModel
-
-    var body: some View {
-        Menu {
-            Button("All Projects") {
-                Task { await model.selectProject(nil) }
-            }
-
-            ForEach(model.projects) { project in
-                Button(ProjectPresentation.displayName(for: project.cwd)) {
-                    Task { await model.selectProject(project.cwd) }
-                }
-            }
-        } label: {
-            Label(projectTitle, systemImage: "folder")
-                .lineLimit(1)
-        }
-        .buttonStyle(.glass)
+    private var chatTitle: String {
+        model.selectedThread?.preview ?? "No Chat"
     }
 
     private var projectTitle: String {
-        guard let cwd = model.selectedProjectCWD else {
-            return "All Projects"
+        if let cwd = model.selectedThread?.cwd, !cwd.isEmpty {
+            return ProjectPresentation.displayName(for: cwd)
         }
-        return ProjectPresentation.displayName(for: cwd)
+
+        if let cwd = model.selectedProjectCWD, !cwd.isEmpty {
+            return ProjectPresentation.displayName(for: cwd)
+        }
+
+        return "No Project"
     }
 }
 
-private struct ModelMenu: View {
-    @Bindable var model: CodexMobileViewModel
+private struct ConversationNavigationToolbar: ToolbarContent {
+    let title: String
+    let subtitle: String
 
-    var body: some View {
-        Menu {
-            ForEach(model.models) { item in
-                Button(item.displayName) {
-                    Task { await model.selectModel(item) }
-                }
-            }
-        } label: {
-            Label(model.selectedModel?.displayName ?? "Model", systemImage: "cpu")
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .title) {
+            Text(title)
                 .lineLimit(1)
         }
-        .buttonStyle(.glass)
-        .disabled(model.models.isEmpty)
-    }
-}
 
-private struct ReasoningMenu: View {
-    @Bindable var model: CodexMobileViewModel
-
-    var body: some View {
-        Menu {
-            ForEach(model.reasoningOptions) { effort in
-                Button(effort.displayName) {
-                    Task { await model.selectReasoning(effort) }
-                }
-            }
-        } label: {
-            Label(model.selectedReasoning.displayName, systemImage: "brain")
+        ToolbarItem(placement: .subtitle) {
+            Text(subtitle)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .buttonStyle(.glass)
-    }
-}
-
-private struct NewChatButton: View {
-    @Bindable var model: CodexMobileViewModel
-
-    var body: some View {
-        Button {
-            Task { await model.startNewChat() }
-        } label: {
-            Image(systemName: "square.and.pencil")
-        }
-        .buttonStyle(.glassProminent)
     }
 }
 
@@ -235,6 +141,8 @@ private struct ComposerBar: View {
                         Task { await model.sendComposerMessage() }
                     }
 
+                ModelReasoningMenu(model: model)
+
                 Button {
                     Task { await model.sendComposerMessage() }
                 } label: {
@@ -245,5 +153,45 @@ private struct ComposerBar: View {
                 .disabled(model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isSending)
             }
         }
+    }
+}
+
+private struct ModelReasoningMenu: View {
+    @Bindable var model: CodexMobileViewModel
+
+    var body: some View {
+        Menu {
+            Section("Model") {
+                if model.models.isEmpty {
+                    Button("No Models") {}
+                        .disabled(true)
+                } else {
+                    ForEach(model.models) { item in
+                        Button(item.displayName) {
+                            Task { await model.selectModel(item) }
+                        }
+                    }
+                }
+            }
+
+            Section("Reasoning") {
+                ForEach(model.reasoningOptions) { effort in
+                    Button(effort.displayName) {
+                        Task { await model.selectReasoning(effort) }
+                    }
+                }
+            }
+        } label: {
+            Text(selectionTitle)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(minWidth: 82, maxWidth: 150)
+        }
+        .buttonStyle(.glass)
+    }
+
+    private var selectionTitle: String {
+        "\(model.selectedModel?.displayName ?? "Model") / \(model.selectedReasoning.displayName)"
     }
 }

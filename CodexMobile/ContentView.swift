@@ -15,7 +15,7 @@ struct ContentView: View {
                 .navigationTitle("Codex")
                 .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
         } detail: {
-            ThreadConversationView(model: model, showSidebar: showSidebar)
+            ThreadConversationView(model: model)
         }
         .navigationSplitViewStyle(.balanced)
         .task {
@@ -28,11 +28,6 @@ struct ContentView: View {
 
     private var isRunningPreview: Bool {
         ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
-    }
-
-    private func showSidebar() {
-        columnVisibility = .all
-        preferredCompactColumn = .sidebar
     }
 
     private func showConversation() {
