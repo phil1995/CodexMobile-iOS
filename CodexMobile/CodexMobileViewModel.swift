@@ -124,6 +124,7 @@ final class CodexMobileViewModel {
 
         do {
             try await client.connect(to: endpoint)
+            isRefreshing = true
             phase = .connected(endpoint)
             startListeningForServerEvents()
             await refreshServerState()

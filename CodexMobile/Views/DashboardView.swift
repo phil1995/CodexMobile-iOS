@@ -16,7 +16,11 @@ struct DashboardView: View {
 
     var body: some View {
         List {
-            if model.projects.isEmpty {
+            if model.isRefreshing && model.projects.isEmpty {
+                LoadingProjectOverview()
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else if model.projects.isEmpty {
                 EmptyProjectOverview()
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -51,6 +55,77 @@ struct DashboardView: View {
     }
 }
 
+private struct LoadingProjectOverview: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(0..<3, id: \.self) { index in
+                LoadingProjectSection(threadCount: index == 0 ? 3 : 2)
+            }
+        }
+        .padding(.vertical, 4)
+        .redacted(reason: .placeholder)
+        .accessibilityLabel("Loading projects and chats")
+    }
+}
+
+private struct LoadingProjectSection: View {
+    let threadCount: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .frame(width: 22, height: 18)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    LoadingPlaceholder(width: 148, height: 16)
+                    LoadingPlaceholder(width: 220, height: 11)
+                }
+
+                Spacer(minLength: 8)
+
+                Circle()
+                    .frame(width: 30, height: 30)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<threadCount, id: \.self) { index in
+                    LoadingChatRow(width: index == 1 ? 196 : 260)
+                }
+            }
+            .padding(.leading, 32)
+        }
+        .shimmeringPlaceholder()
+    }
+}
+
+private struct LoadingChatRow: View {
+    let width: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LoadingPlaceholder(width: width, height: 14)
+            LoadingPlaceholder(width: width * 0.62, height: 10)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct LoadingPlaceholder: View {
+    let maxWidth: CGFloat
+    let height: CGFloat
+
+    init(width: CGFloat, height: CGFloat) {
+        self.maxWidth = width
+        self.height = height
+    }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: min(height / 2, 6), style: .continuous)
+            .frame(maxWidth: maxWidth, minHeight: height, maxHeight: height)
+    }
+}
+
 private struct EmptyProjectOverview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -63,6 +138,43 @@ private struct EmptyProjectOverview: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 12)
+    }
+}
+
+private struct ShimmeringPlaceholderModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+                .foregroundStyle(Color(.tertiaryLabel))
+        } else {
+            TimelineView(.animation) { timeline in
+                let phase = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1.35) / 1.35
+                let xOffset = -220 + (phase * 440)
+
+                content
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .overlay {
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(0.45), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 180)
+                        .offset(x: xOffset)
+                        .blendMode(.plusLighter)
+                    }
+                    .mask(content)
+            }
+        }
+    }
+}
+
+private extension View {
+    func shimmeringPlaceholder() -> some View {
+        modifier(ShimmeringPlaceholderModifier())
     }
 }
 
