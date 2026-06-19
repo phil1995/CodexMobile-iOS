@@ -48,6 +48,10 @@ final class CodexMobileViewModel {
         return threads.filter { $0.cwd == selectedProjectCWD }
     }
 
+    func threads(for project: CodexProject) -> [CodexThread] {
+        threads.filter { $0.cwd == project.cwd }
+    }
+
     var selectedModel: CodexModel? {
         guard let selectedModelID else {
             return models.first(where: \.isDefault) ?? models.first
@@ -77,6 +81,14 @@ final class CodexMobileViewModel {
         case .failed:
             return "Offline"
         }
+    }
+
+    var connectedComputerName: String {
+        guard case .connected(let endpoint) = phase else {
+            return connectionTitle
+        }
+
+        return endpoint.name.removingCodexMobilePrefix
     }
 
     func bootstrap() async {
@@ -205,7 +217,17 @@ final class CodexMobileViewModel {
         }
     }
 
+    func startNewChat(in cwd: String) async {
+        selectedProjectCWD = cwd
+        selectedThreadID = nil
+        selectedThread = nil
+        messages = []
+        await refreshConfiguration()
+        await startNewChat()
+    }
+
     func selectThread(_ thread: CodexThread) async {
+        selectedProjectCWD = thread.cwd
         selectedThreadID = thread.id
         selectedThread = thread
         messages = CodexConversationTimeline.messages(from: thread)
@@ -428,5 +450,15 @@ enum ProjectPresentation {
         let url = URL(fileURLWithPath: cwd)
         let parent = url.deletingLastPathComponent().path
         return parent == "/" ? cwd : parent
+    }
+}
+
+private extension String {
+    var removingCodexMobilePrefix: String {
+        let prefix = "codexmobile-"
+        guard lowercased().hasPrefix(prefix) else {
+            return self
+        }
+        return String(dropFirst(prefix.count))
     }
 }

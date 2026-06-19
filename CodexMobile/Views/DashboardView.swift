@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DashboardView: View {
     @Bindable var model: CodexMobileViewModel
+    @State private var expandedProjectIDs = Set<String>()
     let showConversation: @MainActor () -> Void
 
     init(
@@ -15,51 +16,29 @@ struct DashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                ServerControls(model: model)
-
-                SidebarSection(title: "Chats") {
-                    Button {
-                        Task { @MainActor in
-                            await model.startNewChat()
-                            showConversation()
-                        }
-                    } label: {
-                        Label("New Chat", systemImage: "square.and.pencil")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.glass)
-
-                    ForEach(model.visibleThreads) { thread in
-                        ThreadRow(
-                            thread: thread,
-                            isSelected: model.selectedThreadID == thread.id
-                        ) {
-                            Task { @MainActor in
-                                await model.selectThread(thread)
-                                showConversation()
-                            }
-                        }
-                    }
+            LazyVStack(alignment: .leading, spacing: 20) {
+                if model.projects.isEmpty {
+                    EmptyProjectOverview()
                 }
 
-                SidebarSection(title: "Projects") {
-                    ProjectRow(
-                        title: "All Projects",
-                        subtitle: "\(model.threads.count) chats",
-                        isSelected: model.selectedProjectCWD == nil
+                ForEach(model.projects) { project in
+                    ProjectOverviewSection(
+                        project: project,
+                        threads: model.threads(for: project),
+                        selectedThreadID: model.selectedThreadID,
+                        isExpanded: expandedProjectIDs.contains(project.id)
                     ) {
-                        Task { await model.selectProject(nil) }
-                    }
-
-                    ForEach(model.projects) { project in
-                        ProjectRow(
-                            title: ProjectPresentation.displayName(for: project.cwd),
-                            subtitle: "\(project.threadCount) chats",
-                            isSelected: model.selectedProjectCWD == project.cwd
-                        ) {
-                            Task { await model.selectProject(project.cwd) }
+                        Task { @MainActor in
+                            await model.startNewChat(in: project.cwd)
+                            showConversation()
                         }
+                    } selectThread: { thread in
+                        Task { @MainActor in
+                            await model.selectThread(thread)
+                            showConversation()
+                        }
+                    } showMore: {
+                        expandedProjectIDs.insert(project.id)
                     }
                 }
             }
@@ -67,102 +46,137 @@ struct DashboardView: View {
             .padding(.vertical, 14)
         }
         .background(Color(.systemGroupedBackground))
-        .refreshable {
-            await model.refreshServerState()
-        }
     }
 }
 
-private struct SidebarSection<Content: View>: View {
-    let title: LocalizedStringKey
-    let content: Content
+private struct EmptyProjectOverview: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("No Projects")
+                .font(.headline)
 
-    init(title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
+            Text("No chats found.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
     }
+}
+
+private struct ProjectOverviewSection: View {
+    private let collapsedThreadLimit = 3
+
+    let project: CodexProject
+    let threads: [CodexThread]
+    let selectedThreadID: String?
+    let isExpanded: Bool
+    let startNewChat: () -> Void
+    let selectThread: (CodexThread) -> Void
+    let showMore: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+            ProjectSectionHeader(project: project, startNewChat: startNewChat)
 
-            VStack(alignment: .leading, spacing: 12) {
-                content
+            VStack(alignment: .leading, spacing: 10) {
+                if threads.isEmpty {
+                    EmptyProjectChatsRow()
+                } else {
+                    ForEach(visibleThreads) { thread in
+                        ThreadRow(
+                            thread: thread,
+                            isSelected: selectedThreadID == thread.id
+                        ) {
+                            selectThread(thread)
+                        }
+                    }
+
+                    if shouldShowMore {
+                        ShowMoreButton(remainingCount: threads.count - collapsedThreadLimit, action: showMore)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 4)
+    }
+
+    private var visibleThreads: [CodexThread] {
+        isExpanded ? threads : Array(threads.prefix(collapsedThreadLimit))
+    }
+
+    private var shouldShowMore: Bool {
+        !isExpanded && threads.count > collapsedThreadLimit
     }
 }
 
-private struct ServerControls: View {
-    @Bindable var model: CodexMobileViewModel
+private struct ProjectSectionHeader: View {
+    let project: CodexProject
+    let startNewChat: () -> Void
 
     var body: some View {
-        GlassPanel {
-            VStack(alignment: .leading, spacing: 12) {
-                StatusPill(phase: model.phase, isRefreshing: model.isRefreshing)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "folder")
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
 
-                if let statusMessage = model.statusMessage {
-                    Text(statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ProjectPresentation.displayName(for: project.cwd))
+                    .font(.headline)
+                    .lineLimit(1)
 
-                HStack(spacing: 10) {
-                    Button {
-                        Task {
-                            if model.phase.isConnected {
-                                model.disconnect()
-                            } else {
-                                await model.scanAndConnect()
-                            }
-                        }
-                    } label: {
-                        Label(model.phase.isConnected ? "Disconnect" : "Connect", systemImage: "antenna.radiowaves.left.and.right")
-                    }
-                    .buttonStyle(.glassProminent)
-
-                    Button {
-                        Task { await model.refreshServerState() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(!model.phase.isConnected)
-                }
+                Text(ProjectPresentation.parentPath(for: project.cwd))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+
+            Spacer(minLength: 8)
+
+            Button(action: startNewChat) {
+                Image(systemName: "square.and.pencil")
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel("New Chat")
         }
     }
 }
 
-private struct ProjectRow: View {
-    let title: String
-    let subtitle: String
-    let isSelected: Bool
+private struct EmptyProjectChatsRow: View {
+    var body: some View {
+        Text("No Chats Yet")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 32)
+            .padding(.vertical, 4)
+    }
+}
+
+private struct ShowMoreButton: View {
+    let remainingCount: Int
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: isSelected ? "folder.fill" : "folder")
-                    .foregroundStyle(isSelected ? .blue : .secondary)
-                    .frame(width: 22)
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.body.weight(isSelected ? .semibold : .regular))
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Show More")
+                    .font(.caption.weight(.semibold))
+
+                Text("+\(remainingCount)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 32)
+            .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -188,10 +202,6 @@ private struct ThreadRow: View {
                     }
                 }
 
-                Text(ProjectPresentation.displayName(for: thread.cwd))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
             .padding(.vertical, 4)
         }

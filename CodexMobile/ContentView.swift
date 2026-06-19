@@ -12,7 +12,9 @@ struct ContentView: View {
             preferredCompactColumn: $preferredCompactColumn
         ) {
             DashboardView(model: model, showConversation: showConversation)
-                .navigationTitle("Codex")
+                .toolbar {
+                    ConnectedNavigationToolbar(subtitle: model.connectedComputerName)
+                }
                 .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
         } detail: {
             ThreadConversationView(model: model)
@@ -35,6 +37,22 @@ struct ContentView: View {
         preferredCompactColumn = .detail
     }
 }
+private struct ConnectedNavigationToolbar: ToolbarContent {
+    let subtitle: String
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .title) {
+            Text(verbatim: "CodexMobile")
+        }
+
+        ToolbarItem(placement: .subtitle) {
+            Text(verbatim: subtitle)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
 
 #Preview {
     ContentView(model: CodexMobileViewModel())
