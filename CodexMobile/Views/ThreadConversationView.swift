@@ -9,13 +9,7 @@ struct ThreadConversationView: View {
             Color(.systemGroupedBackground)
                 .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                if model.messages.isEmpty {
-                    EmptyChatView(model: model)
-                } else {
-                    MessageList(messages: model.messages)
-                }
-            }
+            MessageList(messages: model.messages)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -31,11 +25,15 @@ struct ThreadConversationView: View {
         }
     }
 
-    private var chatTitle: String {
-        model.selectedThread?.preview ?? "No Chat"
+    private var chatTitle: String? {
+        guard let preview = model.selectedThread?.preview, !preview.isEmpty else {
+            return nil
+        }
+
+        return preview
     }
 
-    private var projectTitle: String {
+    private var projectTitle: String? {
         if let cwd = model.selectedThread?.cwd, !cwd.isEmpty {
             return ProjectPresentation.displayName(for: cwd)
         }
@@ -44,58 +42,29 @@ struct ThreadConversationView: View {
             return ProjectPresentation.displayName(for: cwd)
         }
 
-        return "No Project"
+        return nil
     }
 }
 
 private struct ConversationNavigationToolbar: ToolbarContent {
-    let title: String
-    let subtitle: String
+    let title: String?
+    let subtitle: String?
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .title) {
-            Text(title)
-                .lineLimit(1)
-        }
-
-        ToolbarItem(placement: .subtitle) {
-            Text(subtitle)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-}
-
-private struct EmptyChatView: View {
-    @Bindable var model: CodexMobileViewModel
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
-
-            Image(systemName: model.phase.isConnected ? "text.bubble" : "antenna.radiowaves.left.and.right.slash")
-                .font(.system(size: 42, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            Text(model.phase.isConnected ? "No Chat" : "Offline")
-                .font(.title2.weight(.semibold))
-
-            Button {
-                Task {
-                    if model.phase.isConnected {
-                        await model.startNewChat()
-                    } else {
-                        await model.scanAndConnect()
-                    }
-                }
-            } label: {
-                Label(model.phase.isConnected ? "New Chat" : "Connect", systemImage: model.phase.isConnected ? "square.and.pencil" : "antenna.radiowaves.left.and.right")
+        if let title, !title.isEmpty {
+            ToolbarItem(placement: .title) {
+                Text(verbatim: title)
+                    .lineLimit(1)
             }
-            .buttonStyle(.glassProminent)
-
-            Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        if let subtitle, !subtitle.isEmpty {
+            ToolbarItem(placement: .subtitle) {
+                Text(verbatim: subtitle)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
