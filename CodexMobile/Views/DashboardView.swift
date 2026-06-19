@@ -15,36 +15,38 @@ struct DashboardView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                if model.projects.isEmpty {
-                    EmptyProjectOverview()
-                }
-
-                ForEach(model.projects) { project in
-                    ProjectOverviewSection(
-                        project: project,
-                        threads: model.threads(for: project),
-                        selectedThreadID: model.selectedThreadID,
-                        isExpanded: expandedProjectIDs.contains(project.id)
-                    ) {
-                        Task { @MainActor in
-                            await model.startNewChat(in: project.cwd)
-                            showConversation()
-                        }
-                    } selectThread: { thread in
-                        Task { @MainActor in
-                            await model.selectThread(thread)
-                            showConversation()
-                        }
-                    } showMore: {
-                        expandedProjectIDs.insert(project.id)
-                    }
-                }
+        List {
+            if model.projects.isEmpty {
+                EmptyProjectOverview()
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 14)
+
+            ForEach(model.projects) { project in
+                ProjectOverviewSection(
+                    project: project,
+                    threads: model.threads(for: project),
+                    selectedThreadID: model.selectedThreadID,
+                    isExpanded: expandedProjectIDs.contains(project.id)
+                ) {
+                    Task { @MainActor in
+                        await model.startNewChat(in: project.cwd)
+                        showConversation()
+                    }
+                } selectThread: { thread in
+                    Task { @MainActor in
+                        await model.selectThread(thread)
+                        showConversation()
+                    }
+                } showMore: {
+                    expandedProjectIDs.insert(project.id)
+                }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .background(Color(.systemGroupedBackground))
     }
 }
