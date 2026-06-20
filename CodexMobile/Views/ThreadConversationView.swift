@@ -18,20 +18,15 @@ struct ThreadConversationView: View {
                 title: chatTitle,
                 subtitle: projectTitle
             )
-
-            ToolbarItemGroup(placement: .keyboard) {
-                ModelReasoningMenu(model: model)
-                Spacer()
-            }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaBar(edge: .bottom) {
             VStack(spacing: 8) {
                 if model.isReconnecting {
                     ReconnectingToast()
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                ComposerBar(conversation: conversation) {
+                ComposerBar(model: model, conversation: conversation) {
                     await model.sendComposerMessage()
                 }
             }
@@ -132,12 +127,13 @@ private struct MessageList: View {
 }
 
 private struct ComposerBar: View {
+    @Bindable var model: CodexMobileViewModel
     @Bindable var conversation: CodexConversationViewModel
     let sendMessage: @MainActor () async -> Void
 
     var body: some View {
         GlassPanel {
-            HStack(alignment: .center, spacing: 10) {
+            VStack(spacing: 10) {
                 TextField("Message", text: $conversation.composerText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
@@ -147,14 +143,20 @@ private struct ComposerBar: View {
                         Task { await sendMessage() }
                     }
 
-                Button {
-                    Task { await sendMessage() }
-                } label: {
-                    Image(systemName: conversation.isSending ? "hourglass" : "arrow.up")
-                        .frame(width: 28, height: 28)
+                HStack(alignment: .center, spacing: 10) {
+                    ModelReasoningMenu(model: model)
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        Task { await sendMessage() }
+                    } label: {
+                        Image(systemName: conversation.isSending ? "hourglass" : "arrow.up")
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(conversation.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversation.isSending)
                 }
-                .buttonStyle(.glassProminent)
-                .disabled(conversation.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversation.isSending)
             }
         }
     }
@@ -170,20 +172,28 @@ private struct ModelReasoningMenu: View {
                     Button("No Models") {}
                         .disabled(true)
                 } else {
-                    ForEach(model.models) { item in
-                        Button(item.displayName) {
-                            Task { await model.selectModel(item) }
+                    Menu {
+                        Picker("Model", selection: modelSelection) {
+                            ForEach(model.models) { item in
+                                Text(item.displayName)
+                                    .tag(item.id)
+                            }
                         }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Text(selectedModelTitle)
                     }
                 }
             }
 
             Section("Reasoning") {
-                ForEach(model.reasoningOptions) { effort in
-                    Button(effort.displayName) {
-                        Task { await model.selectReasoning(effort) }
+                Picker("Reasoning", selection: reasoningSelection) {
+                    ForEach(model.reasoningOptions) { effort in
+                        Text(effort.displayName)
+                            .tag(effort.rawValue)
                     }
                 }
+                .pickerStyle(.inline)
             }
         } label: {
             Text(selectionTitle)
@@ -197,6 +207,34 @@ private struct ModelReasoningMenu: View {
     }
 
     private var selectionTitle: String {
-        "\(model.selectedModel?.displayName ?? "Model") / \(model.selectedReasoning.displayName)"
+        "\(selectedModelTitle) / \(model.selectedReasoning.displayName)"
+    }
+
+    private var selectedModelTitle: String {
+        model.selectedModel?.displayName ?? "Model"
+    }
+
+    private var modelSelection: Binding<String> {
+        Binding {
+            model.selectedModel?.id ?? ""
+        } set: { modelID in
+            guard let selectedModel = model.models.first(where: { $0.id == modelID }) else {
+                return
+            }
+
+            Task { await model.selectModel(selectedModel) }
+        }
+    }
+
+    private var reasoningSelection: Binding<String> {
+        Binding {
+            model.selectedReasoning.rawValue
+        } set: { rawValue in
+            guard let effort = CodexReasoningEffort(rawValue: rawValue) else {
+                return
+            }
+
+            Task { await model.selectReasoning(effort) }
+        }
     }
 }
