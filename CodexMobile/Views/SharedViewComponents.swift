@@ -1,5 +1,4 @@
 import CodexConnectionKit
-import MarkdownUI
 import SwiftUI
 
 struct GlassPanel<Content: View>: View {
@@ -104,10 +103,16 @@ private struct StandardMessageBubble: View {
                     .foregroundStyle(.secondary)
             }
 
-            MarkdownMessageText(message.text)
+            MarkdownMessageText(
+                message.text,
+                fillsAvailableWidth: message.role != .user
+            )
                 .font(.body)
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(
+                    maxWidth: message.role == .user ? nil : .infinity,
+                    alignment: .leading
+                )
 
             if let status = message.status, status != "completed" {
                 Text(status)
@@ -179,21 +184,6 @@ private struct ReasoningMessageBubble: View {
                 isExpanded = newValue
             }
         )
-    }
-}
-
-private struct MarkdownMessageText: View {
-    let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        Markdown(text)
-            .markdownTheme(.gitHub)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

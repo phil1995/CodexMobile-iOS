@@ -12,7 +12,8 @@
 		4B2000022F71000000AAA001 /* DependenciesMacros in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000062F71000000AAA001 /* DependenciesMacros */; };
 		4B2000032F71000000AAA001 /* CodexConnectionKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000082F71000000AAA001 /* CodexConnectionKit */; };
 		4B2000042F71000000AAA001 /* Dependencies in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000092F71000000AAA001 /* Dependencies */; };
-		4B3000012F72000000AAA001 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = 4B3000022F72000000AAA001 /* MarkdownUI */; };
+		4B4000012F73000000AAA001 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = 4B4000022F73000000AAA001 /* Markdown */; };
+		4B4000032F73000000AAA001 /* Highlightr in Frameworks */ = {isa = PBXBuildFile; productRef = 4B4000042F73000000AAA001 /* Highlightr */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,7 +65,8 @@
 				4B1000012F60000000AAA001 /* CodexConnectionKit in Frameworks */,
 				4B2000012F71000000AAA001 /* Dependencies in Frameworks */,
 				4B2000022F71000000AAA001 /* DependenciesMacros in Frameworks */,
-				4B3000012F72000000AAA001 /* MarkdownUI in Frameworks */,
+				4B4000012F73000000AAA001 /* Markdown in Frameworks */,
+				4B4000032F73000000AAA001 /* Highlightr in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -121,7 +123,8 @@
 				4B1000022F60000000AAA001 /* CodexConnectionKit */,
 				4B2000052F71000000AAA001 /* Dependencies */,
 				4B2000062F71000000AAA001 /* DependenciesMacros */,
-				4B3000022F72000000AAA001 /* MarkdownUI */,
+				4B4000022F73000000AAA001 /* Markdown */,
+				4B4000042F73000000AAA001 /* Highlightr */,
 			);
 			productName = CodexMobile;
 			productReference = 4A55C8742F49F089002FA679 /* CodexMobile.app */;
@@ -183,7 +186,8 @@
 			packageReferences = (
 				4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */,
 				4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */,
-				4B3000032F72000000AAA001 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */,
+				4B4000052F73000000AAA001 /* XCRemoteSwiftPackageReference "swift-markdown" */,
+				4B4000062F73000000AAA001 /* XCRemoteSwiftPackageReference "Highlightr" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4A55C8752F49F089002FA679 /* Products */;
@@ -524,12 +528,20 @@
 				minimumVersion = 1.13.1;
 			};
 		};
-		4B3000032F72000000AAA001 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */ = {
+		4B4000052F73000000AAA001 /* XCRemoteSwiftPackageReference "swift-markdown" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/gonzalezreal/swift-markdown-ui";
+			repositoryURL = "https://github.com/apple/swift-markdown.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.4.1;
+				minimumVersion = 0.7.3;
+			};
+		};
+		4B4000062F73000000AAA001 /* XCRemoteSwiftPackageReference "Highlightr" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/raspu/Highlightr.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.3.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -560,10 +572,15 @@
 			package = 4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */;
 			productName = Dependencies;
 		};
-		4B3000022F72000000AAA001 /* MarkdownUI */ = {
+		4B4000022F73000000AAA001 /* Markdown */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 4B3000032F72000000AAA001 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */;
-			productName = MarkdownUI;
+			package = 4B4000052F73000000AAA001 /* XCRemoteSwiftPackageReference "swift-markdown" */;
+			productName = Markdown;
+		};
+		4B4000042F73000000AAA001 /* Highlightr */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4B4000062F73000000AAA001 /* XCRemoteSwiftPackageReference "Highlightr" */;
+			productName = Highlightr;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
