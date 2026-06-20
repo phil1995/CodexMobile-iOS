@@ -1,9 +1,11 @@
 import CodexConnectionKit
 import SwiftUI
+import UIKit
 
 struct DashboardView: View {
     @Bindable var model: CodexMobileViewModel
     @State private var expandedProjectIDs = Set<String>()
+    @State private var isShowingSettings = false
     let showConversation: @MainActor () -> Void
 
     init(
@@ -34,13 +36,15 @@ struct DashboardView: View {
                     isExpanded: expandedProjectIDs.contains(project.id)
                 ) {
                     Task { @MainActor in
-                        await model.startNewChat(in: project.cwd)
+                        model.prepareNewChat(in: project.cwd)
                         showConversation()
+                        await model.startNewChat()
                     }
                 } selectThread: { thread in
                     Task { @MainActor in
-                        await model.selectThread(thread)
+                        model.prepareThread(thread)
                         showConversation()
+                        await model.selectThread(thread)
                     }
                 } showMore: {
                     expandedProjectIDs.insert(project.id)
@@ -52,7 +56,95 @@ struct DashboardView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color(.systemGroupedBackground))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    isShowingSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Settings")
+            }
+        }
+        .sheet(isPresented: $isShowingSettings) {
+            SettingsView()
+        }
     }
+}
+
+private struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var exportItem: LogExportItem?
+    @State private var exportErrorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        exportLogs()
+                    } label: {
+                        Label("Export Logs", systemImage: "square.and.arrow.up")
+                    }
+                } footer: {
+                    Text("Creates a single file with the current rolling app logs.")
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(item: $exportItem) { item in
+                ActivityView(activityItems: [item.url])
+            }
+            .alert(
+                "Unable to Export Logs",
+                isPresented: isShowingExportError
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(exportErrorMessage ?? "")
+            }
+        }
+    }
+
+    private var isShowingExportError: Binding<Bool> {
+        Binding {
+            exportErrorMessage != nil
+        } set: { isPresented in
+            if !isPresented {
+                exportErrorMessage = nil
+            }
+        }
+    }
+
+    private func exportLogs() {
+        do {
+            exportItem = try LogExportItem(url: CodexLog.makeExportFile())
+        } catch {
+            exportErrorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct LogExportItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 private struct LoadingProjectOverview: View {

@@ -16,11 +16,14 @@ struct ContentView: View {
                 ) {
                     DashboardView(model: model, showConversation: showConversation)
                         .toolbar {
-                            ConnectedNavigationToolbar(subtitle: model.connectedComputerName)
+                            ConnectedNavigationToolbar(
+                                subtitle: model.connectedComputerName,
+                                phase: model.phase
+                            )
                         }
                         .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
                 } detail: {
-                    ThreadConversationView(model: model)
+                    ThreadConversationView(model: model, conversation: model.conversation)
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
@@ -56,6 +59,7 @@ struct ContentView: View {
 
 private struct ConnectedNavigationToolbar: ToolbarContent {
     let subtitle: String
+    let phase: CodexMobileViewModel.ConnectionPhase
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .title) {
@@ -63,9 +67,34 @@ private struct ConnectedNavigationToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .subtitle) {
-            Text(verbatim: subtitle)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            HStack(spacing: 5) {
+                ConnectionSubtitleIndicator(phase: phase)
+
+                Text(verbatim: subtitle)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct ConnectionSubtitleIndicator: View {
+    let phase: CodexMobileViewModel.ConnectionPhase
+
+    @ViewBuilder
+    var body: some View {
+        switch phase {
+        case .connected:
+            Circle()
+                .fill(.green)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+        case .scanning, .connecting:
+            ProgressView()
+                .controlSize(.mini)
+                .accessibilityHidden(true)
+        case .idle, .failed:
+            EmptyView()
         }
     }
 }

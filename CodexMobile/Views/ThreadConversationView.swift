@@ -3,13 +3,14 @@ import SwiftUI
 
 struct ThreadConversationView: View {
     @Bindable var model: CodexMobileViewModel
+    @Bindable var conversation: CodexConversationViewModel
 
     var body: some View {
         ZStack {
             Color(.systemGroupedBackground)
                 .ignoresSafeArea()
 
-            MessageList(messages: model.messages)
+            MessageList(messages: conversation.messages)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -17,6 +18,11 @@ struct ThreadConversationView: View {
                 title: chatTitle,
                 subtitle: projectTitle
             )
+
+            ToolbarItemGroup(placement: .keyboard) {
+                ModelReasoningMenu(model: model)
+                Spacer()
+            }
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
@@ -25,7 +31,9 @@ struct ThreadConversationView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                ComposerBar(model: model)
+                ComposerBar(conversation: conversation) {
+                    await model.sendComposerMessage()
+                }
             }
             .padding(.horizontal)
             .padding(.bottom, 8)
@@ -34,7 +42,7 @@ struct ThreadConversationView: View {
     }
 
     private var chatTitle: String? {
-        guard let preview = model.selectedThread?.preview, !preview.isEmpty else {
+        guard let preview = conversation.selectedThread?.preview, !preview.isEmpty else {
             return nil
         }
 
@@ -42,11 +50,11 @@ struct ThreadConversationView: View {
     }
 
     private var projectTitle: String? {
-        if let cwd = model.selectedThread?.cwd, !cwd.isEmpty {
+        if let cwd = conversation.selectedThread?.cwd, !cwd.isEmpty {
             return ProjectPresentation.displayName(for: cwd)
         }
 
-        if let cwd = model.selectedProjectCWD, !cwd.isEmpty {
+        if let cwd = conversation.selectedProjectCWD, !cwd.isEmpty {
             return ProjectPresentation.displayName(for: cwd)
         }
 
@@ -124,30 +132,29 @@ private struct MessageList: View {
 }
 
 private struct ComposerBar: View {
-    @Bindable var model: CodexMobileViewModel
+    @Bindable var conversation: CodexConversationViewModel
+    let sendMessage: @MainActor () async -> Void
 
     var body: some View {
         GlassPanel {
             HStack(alignment: .center, spacing: 10) {
-                TextField("Message", text: $model.composerText, axis: .vertical)
+                TextField("Message", text: $conversation.composerText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
                     .frame(minHeight: 28, alignment: .center)
                     .submitLabel(.send)
                     .onSubmit {
-                        Task { await model.sendComposerMessage() }
+                        Task { await sendMessage() }
                     }
 
-                ModelReasoningMenu(model: model)
-
                 Button {
-                    Task { await model.sendComposerMessage() }
+                    Task { await sendMessage() }
                 } label: {
-                    Image(systemName: model.isSending ? "hourglass" : "arrow.up")
+                    Image(systemName: conversation.isSending ? "hourglass" : "arrow.up")
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isSending)
+                .disabled(conversation.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversation.isSending)
             }
         }
     }
@@ -180,12 +187,13 @@ private struct ModelReasoningMenu: View {
             }
         } label: {
             Text(selectionTitle)
-                .font(.callout.weight(.medium))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(minWidth: 82, maxWidth: 150)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.plain)
     }
 
     private var selectionTitle: String {

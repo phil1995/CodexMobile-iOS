@@ -1,4 +1,5 @@
 import CodexConnectionKit
+import MarkdownUI
 import SwiftUI
 
 struct GlassPanel<Content: View>: View {
@@ -103,7 +104,7 @@ private struct StandardMessageBubble: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text(message.text)
+            MarkdownMessageText(message.text)
                 .font(.body)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -150,7 +151,7 @@ private struct ReasoningMessageBubble: View {
     var body: some View {
         DisclosureGroup(isExpanded: expansion) {
             if !message.text.isEmpty {
-                Text(message.text)
+                MarkdownMessageText(message.text)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -178,6 +179,21 @@ private struct ReasoningMessageBubble: View {
                 isExpanded = newValue
             }
         )
+    }
+}
+
+private struct MarkdownMessageText: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Markdown(text)
+            .markdownTheme(.gitHub)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

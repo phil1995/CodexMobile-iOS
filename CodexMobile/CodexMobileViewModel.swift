@@ -25,22 +25,16 @@ final class CodexMobileViewModel {
     var endpoints: [CodexServerEndpoint] = []
     var projects: [CodexProject] = []
     var threads: [CodexThread] = []
-    var selectedProjectCWD: String?
-    var selectedThreadID: String?
-    var selectedThread: CodexThread?
-    var messages: [CodexMessage] = []
+    var conversation = CodexConversationViewModel()
     var models: [CodexModel] = []
     var selectedModelID: String?
     var selectedReasoning: CodexReasoningEffort = .medium
-    var composerText = ""
     var isRefreshing = false
-    var isSending = false
     var statusMessage: String?
 
     @ObservationIgnored @Dependency(\.codexServiceDiscovery) private var discovery
     @ObservationIgnored @Dependency(\.codexServerClient) private var client
     @ObservationIgnored @Dependency(\.continuousClock) private var clock
-    @ObservationIgnored @Dependency(\.uuid) private var uuid
     @ObservationIgnored private var notificationTask: Task<Void, Never>?
     @ObservationIgnored private var connectionEventTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -68,6 +62,36 @@ final class CodexMobileViewModel {
 
     var selectedModelRequestValue: String? {
         selectedModel?.requestValue ?? selectedModelID
+    }
+
+    var selectedProjectCWD: String? {
+        get { conversation.selectedProjectCWD }
+        set { conversation.selectedProjectCWD = newValue }
+    }
+
+    var selectedThreadID: String? {
+        get { conversation.selectedThreadID }
+        set { conversation.selectedThreadID = newValue }
+    }
+
+    var selectedThread: CodexThread? {
+        get { conversation.selectedThread }
+        set { conversation.selectedThread = newValue }
+    }
+
+    var messages: [CodexMessage] {
+        get { conversation.messages }
+        set { conversation.messages = newValue }
+    }
+
+    var composerText: String {
+        get { conversation.composerText }
+        set { conversation.composerText = newValue }
+    }
+
+    var isSending: Bool {
+        get { conversation.isSending }
+        set { conversation.isSending = newValue }
     }
 
     var reasoningOptions: [CodexReasoningEffort] {
@@ -107,13 +131,16 @@ final class CodexMobileViewModel {
             return
         }
         didBootstrap = true
+        CodexLog.info("[viewmodel] Bootstrap started")
         startListeningForConnectionEvents()
         await scanAndConnect()
     }
 
     func scanAndConnect() async {
+        CodexLog.info("[viewmodel] Scan and connect requested")
         await scan()
         guard let endpoint = endpoints.first else {
+            CodexLog.warning("[viewmodel] Scan completed without endpoints")
             phase = .failed("No Codex bridge found")
             return
         }
@@ -121,8 +148,10 @@ final class CodexMobileViewModel {
     }
 
     func scan() async {
+        CodexLog.info("[viewmodel] Scanning for Codex bridge")
         phase = .scanning
         endpoints = await discovery.discover(timeout: 4)
+        CodexLog.info("[viewmodel] Scan finished endpoints=\(endpoints.count)")
         if endpoints.isEmpty {
             phase = .failed("No Codex bridge found")
         } else if !phase.isConnected {
@@ -134,6 +163,7 @@ final class CodexMobileViewModel {
         startListeningForConnectionEvents()
         phase = .connecting
         statusMessage = nil
+        CodexLog.info("[viewmodel] Connecting endpoint=\(endpoint.logDescription)")
 
         do {
             try await client.connect(endpoint: endpoint)
@@ -141,9 +171,11 @@ final class CodexMobileViewModel {
             shouldMaintainConnection = true
             preferredEndpoint = endpoint
             phase = .connected(endpoint)
+            CodexLog.info("[viewmodel] Connected endpoint=\(endpoint.logDescription)")
             startListeningForServerEvents()
             await refreshServerState()
         } catch {
+            CodexLog.error("[viewmodel] Connect failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
             phase = .failed(error.localizedDescription)
             statusMessage = error.localizedDescription
             scheduleReconnectIfNeeded()
@@ -151,6 +183,7 @@ final class CodexMobileViewModel {
     }
 
     func disconnect() {
+        CodexLog.info("[viewmodel] Disconnect requested")
         shouldMaintainConnection = false
         preferredEndpoint = nil
         reconnectTask?.cancel()
@@ -170,11 +203,13 @@ final class CodexMobileViewModel {
 
     func refreshServerState() async {
         guard phase.isConnected else {
+            CodexLog.debug("[viewmodel] Skipping server refresh while disconnected")
             return
         }
 
         isRefreshing = true
         defer { isRefreshing = false }
+        CodexLog.debug("[viewmodel] Refreshing server state")
 
         do {
             async let fetchedThreads = client.listThreads(cwd: nil)
@@ -190,11 +225,13 @@ final class CodexMobileViewModel {
             apply(config: config)
             normalizeSelections()
             statusMessage = nil
+            CodexLog.info("[viewmodel] Refreshed server state projects=\(projects.count) threads=\(threads.count) models=\(models.count)")
         } catch {
+            CodexLog.error("[viewmodel] Server refresh failed error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
             if shouldMaintainConnection {
                 phase = .connecting
-                statusMessage = "Connection lost. Reconnecting..."
+                statusMessage = "Connection lost: \(error.localizedDescription). Reconnecting..."
                 scheduleReconnectIfNeeded()
             } else {
                 phase = .failed(error.localizedDescription)
@@ -206,18 +243,22 @@ final class CodexMobileViewModel {
         startListeningForConnectionEvents()
 
         guard shouldMaintainConnection, let endpoint = preferredEndpoint else {
+            CodexLog.debug("[viewmodel] Foreground reconnect skipped shouldMaintainConnection=\(shouldMaintainConnection)")
             return
         }
 
         if phase.isConnected {
+            CodexLog.info("[viewmodel] Foreground refresh for connected endpoint=\(endpoint.logDescription)")
             await refreshServerState()
             return
         }
 
         guard phase != .connecting else {
+            CodexLog.debug("[viewmodel] Foreground reconnect skipped because connection is already in progress")
             return
         }
 
+        CodexLog.info("[viewmodel] Foreground reconnect endpoint=\(endpoint.logDescription)")
         await reconnect(to: endpoint)
     }
 
@@ -241,106 +282,85 @@ final class CodexMobileViewModel {
     }
 
     func startNewChat() async {
-        if !phase.isConnected {
-            await scanAndConnect()
-            guard phase.isConnected else {
-                return
+        await conversation.startNewChat(
+            selectedModel: { [weak self] in
+                self?.selectedModelRequestValue
+            },
+            reasoningEffort: selectedReasoning,
+            ensureConnected: { [weak self] in
+                guard let self else {
+                    return false
+                }
+                if !phase.isConnected {
+                    await scanAndConnect()
+                }
+                return phase.isConnected
+            },
+            refreshConfiguration: { [weak self] in
+                await self?.refreshConfiguration()
+            },
+            refreshThreads: { [weak self] in
+                await self?.refreshThreadsOnly()
             }
-        }
-
-        do {
-            let session = try await client.startThread(
-                cwd: selectedProjectCWD,
-                model: selectedModelRequestValue,
-                reasoningEffort: selectedReasoning
-            )
-            selectedThreadID = session.thread.id
-            selectedThread = session.thread
-            messages = CodexConversationTimeline.messages(from: session.thread)
-            await refreshThreadsOnly()
-        } catch {
-            statusMessage = error.localizedDescription
+        )
+        if let message = conversation.statusMessage {
+            statusMessage = message
         }
     }
 
     func startNewChat(in cwd: String) async {
-        selectedProjectCWD = cwd
-        selectedThreadID = nil
-        selectedThread = nil
-        messages = []
-        await refreshConfiguration()
+        conversation.prepareNewChat(in: cwd)
         await startNewChat()
     }
 
+    func prepareNewChat(in cwd: String) {
+        conversation.prepareNewChat(in: cwd)
+    }
+
     func selectThread(_ thread: CodexThread) async {
-        selectedProjectCWD = thread.cwd
-        selectedThreadID = thread.id
-        selectedThread = thread
-        messages = CodexConversationTimeline.messages(from: thread)
-
-        do {
-            let loaded = try await client.readThread(threadID: thread.id)
-            selectedThread = loaded
-            messages = CodexConversationTimeline.messages(from: loaded)
-        } catch {
-            statusMessage = error.localizedDescription
-        }
-
-        do {
-            let session = try await client.resumeThread(
-                threadID: thread.id,
-                cwd: selectedProjectCWD,
-                model: selectedModelRequestValue
-            )
+        conversation.prepareExistingChat(thread)
+        if let session = await conversation.loadExistingChat(
+            model: selectedModelRequestValue,
+            refreshThreads: { [weak self] in
+                await self?.refreshThreadsOnly()
+            }
+        ) {
             selectedModelID = models.first { $0.requestValue == session.model || $0.id == session.model }?.id
                 ?? selectedModelID
             if let effort = session.reasoningEffort {
                 selectedReasoning = effort
             }
-        } catch {
-            statusMessage = error.localizedDescription
+        }
+        if let message = conversation.statusMessage {
+            statusMessage = message
         }
     }
 
+    func prepareThread(_ thread: CodexThread) {
+        conversation.prepareExistingChat(thread)
+    }
+
     func sendComposerMessage() async {
-        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isSending else {
-            return
-        }
-
-        if selectedThreadID == nil {
-            await startNewChat()
-        }
-        guard let threadID = selectedThreadID else {
-            return
-        }
-
-        composerText = ""
-        isSending = true
-        messages.append(
-            CodexMessage(
-                id: "local-\(uuid().uuidString)",
-                role: .user,
-                text: text
-            )
+        await conversation.sendComposerMessage(
+            model: selectedModelRequestValue,
+            reasoningEffort: selectedReasoning,
+            ensureThread: { [weak self] in
+                guard let self else {
+                    return false
+                }
+                await startNewChat()
+                return selectedThreadID != nil
+            },
+            refreshSelectedThread: { [weak self] in
+                await self?.refreshSelectedThread()
+            },
+            refreshThreads: { [weak self] in
+                await self?.refreshThreadsOnly()
+            }
         )
-
-        do {
-            _ = try await client.startTurn(
-                threadID: threadID,
-                text: text,
-                cwd: selectedProjectCWD,
-                model: selectedModelRequestValue,
-                reasoningEffort: selectedReasoning
-            )
-            try? await clock.sleep(for: .milliseconds(800))
-            await refreshSelectedThread()
-            await refreshThreadsOnly()
-        } catch {
-            statusMessage = error.localizedDescription
+        if let message = conversation.statusMessage {
+            statusMessage = message
         }
-
-        isSending = false
     }
 
     private func refreshConfiguration() async {
@@ -352,6 +372,7 @@ final class CodexMobileViewModel {
             let config = try await client.readConfig(cwd: selectedProjectCWD)
             apply(config: config)
         } catch {
+            CodexLog.error("[viewmodel] Refresh configuration failed cwd=\(selectedProjectCWD ?? "nil") error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
         }
     }
@@ -367,21 +388,15 @@ final class CodexMobileViewModel {
             threads = try await fetchedThreads
             projects = try await fetchedProjects
         } catch {
+            CodexLog.error("[viewmodel] Refresh threads failed error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
         }
     }
 
     private func refreshSelectedThread() async {
-        guard let selectedThreadID else {
-            return
-        }
-
-        do {
-            let thread = try await client.readThread(threadID: selectedThreadID)
-            selectedThread = thread
-            messages = CodexConversationTimeline.messages(from: thread)
-        } catch {
-            statusMessage = error.localizedDescription
+        await conversation.refreshSelectedThread()
+        if let message = conversation.statusMessage {
+            statusMessage = message
         }
     }
 
@@ -396,6 +411,7 @@ final class CodexMobileViewModel {
                 reasoningEffort: selectedReasoning
             )
         } catch {
+            CodexLog.error("[viewmodel] Persist defaults failed model=\(selectedModelRequestValue ?? "nil") reasoning=\(selectedReasoning.rawValue) error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
         }
     }
@@ -431,6 +447,7 @@ final class CodexMobileViewModel {
 
     private func startListeningForServerEvents() {
         notificationTask?.cancel()
+        CodexLog.debug("[viewmodel] Starting server notification listener")
         notificationTask = Task { @MainActor [weak self] in
             guard let self else {
                 return
@@ -439,6 +456,7 @@ final class CodexMobileViewModel {
             for await notification in client.notifications() {
                 await handle(notification)
             }
+            CodexLog.debug("[viewmodel] Server notification listener ended")
         }
     }
 
@@ -447,6 +465,7 @@ final class CodexMobileViewModel {
             return
         }
 
+        CodexLog.debug("[viewmodel] Starting connection event listener")
         connectionEventTask = Task { @MainActor [weak self] in
             guard let self else {
                 return
@@ -455,24 +474,31 @@ final class CodexMobileViewModel {
             for await event in client.connectionEvents() {
                 await handle(event)
             }
+            CodexLog.debug("[viewmodel] Connection event listener ended")
         }
     }
 
     private func handle(_ event: CodexConnectionEvent) async {
         switch event {
-        case .connected:
-            break
-        case .disconnected(let endpoint, _):
+        case .connected(let endpoint):
+            CodexLog.debug("[viewmodel] Connection event connected endpoint=\(endpoint.logDescription)")
+        case .disconnected(let endpoint, let reason):
+            CodexLog.warning("[viewmodel] Connection event disconnected endpoint=\(endpoint.logDescription) reason=\(reason ?? "nil")")
             guard shouldMaintainConnection,
                   preferredEndpoint?.id == endpoint.id,
                   phase != .connecting else {
+                CodexLog.debug("[viewmodel] Ignoring disconnect event shouldMaintainConnection=\(shouldMaintainConnection) preferred=\(preferredEndpoint?.id ?? "nil") phase=\(phase.logDescription)")
                 return
             }
 
             notificationTask?.cancel()
             notificationTask = nil
             phase = .connecting
-            statusMessage = "Connection lost. Reconnecting..."
+            if let reason, !reason.isEmpty {
+                statusMessage = "Connection lost: \(reason). Reconnecting..."
+            } else {
+                statusMessage = "Connection lost. Reconnecting..."
+            }
             scheduleReconnectIfNeeded()
         }
     }
@@ -481,9 +507,11 @@ final class CodexMobileViewModel {
         guard shouldMaintainConnection,
               preferredEndpoint != nil,
               reconnectTask == nil else {
+            CodexLog.debug("[viewmodel] Reconnect not scheduled shouldMaintainConnection=\(shouldMaintainConnection) preferred=\(preferredEndpoint?.id ?? "nil") hasTask=\(reconnectTask != nil)")
             return
         }
 
+        CodexLog.info("[viewmodel] Scheduling reconnect loop endpoint=\(preferredEndpoint?.logDescription ?? "nil")")
         reconnectTask = Task { @MainActor [weak self] in
             guard let self else {
                 return
@@ -499,46 +527,45 @@ final class CodexMobileViewModel {
                       !phase.isConnected else {
                     break
                 }
+                CodexLog.info("[viewmodel] Reconnect attempt endpoint=\(endpoint.logDescription)")
                 await reconnect(to: endpoint)
             }
 
+            CodexLog.debug("[viewmodel] Reconnect loop ended")
             reconnectTask = nil
         }
     }
 
     private func reconnect(to endpoint: CodexServerEndpoint) async {
         guard shouldMaintainConnection else {
+            CodexLog.debug("[viewmodel] Reconnect skipped because connection maintenance is disabled")
             return
         }
 
         phase = .connecting
         statusMessage = "Reconnecting..."
+        CodexLog.info("[viewmodel] Reconnecting endpoint=\(endpoint.logDescription)")
 
         do {
             try await client.connect(endpoint: endpoint)
             phase = .connected(endpoint)
             statusMessage = nil
+            CodexLog.info("[viewmodel] Reconnected endpoint=\(endpoint.logDescription)")
             startListeningForServerEvents()
             await refreshServerState()
         } catch {
+            CodexLog.error("[viewmodel] Reconnect failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
             phase = .connecting
-            statusMessage = "Connection lost. Reconnecting..."
+            statusMessage = "Connection lost: \(error.localizedDescription). Reconnecting..."
             scheduleReconnectIfNeeded()
         }
     }
 
     private func handle(_ notification: CodexServerNotification) async {
+        conversation.handle(notification)
+
         switch notification.method {
-        case "item/started":
-            applyStartedItem(notification.params)
-        case "item/agentMessage/delta":
-            applyAgentDelta(notification.params)
-        case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-            applyReasoningDelta(notification.params)
-        case "item/reasoning/summaryPartAdded":
-            applyReasoningPartStarted(notification.params)
         case "item/completed":
-            markCompletedItem(notification.params)
             await refreshSelectedThread()
             await refreshThreadsOnly()
         case "turn/completed", "thread/name/updated", "thread/tokenUsage/updated":
@@ -547,174 +574,13 @@ final class CodexMobileViewModel {
         case "thread/started", "thread/archived", "thread/unarchived":
             await refreshThreadsOnly()
         case "error":
-            statusMessage = notification.params?.objectValue?["error"]?.objectValue?["message"]?.stringValue
+            let message = notification.params?.objectValue?["error"]?.objectValue?["message"]?.stringValue
                 ?? "Codex server reported an error."
+            CodexLog.error("[viewmodel] Server error notification message=\(message)")
+            statusMessage = message
         default:
             break
         }
-    }
-
-    private func applyStartedItem(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let item = object["item"]?.objectValue,
-              item["type"]?.stringValue == "reasoning" else {
-            return
-        }
-
-        let itemID = item["id"]?.stringValue
-            ?? notificationItemID(in: object)
-            ?? streamingItemID(in: object)
-        let turnID = notificationTurnID(in: object) ?? itemID
-        let initialText = CodexConversationTimeline
-            .message(from: .object(item), turnID: turnID)?
-            .text ?? ""
-
-        upsertStreamingMessage(
-            id: itemID,
-            role: .reasoning,
-            title: "Thinking",
-            initialText: initialText
-        )
-    }
-
-    private func applyAgentDelta(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let delta = object["delta"]?.stringValue,
-              !delta.isEmpty else {
-            return
-        }
-
-        upsertStreamingMessage(
-            id: streamingItemID(in: object),
-            role: .assistant,
-            delta: delta
-        )
-    }
-
-    private func applyReasoningDelta(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let delta = object["delta"]?.stringValue,
-              !delta.isEmpty else {
-            return
-        }
-
-        upsertStreamingMessage(
-            id: streamingItemID(in: object),
-            role: .reasoning,
-            title: "Thinking",
-            delta: delta
-        )
-    }
-
-    private func applyReasoningPartStarted(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object) else {
-            return
-        }
-
-        let itemID = streamingItemID(in: object)
-        if let index = messages.lastIndex(where: { $0.id == itemID }) {
-            messages[index].role = .reasoning
-            messages[index].title = "Thinking"
-            messages[index].status = "running"
-            if !messages[index].text.isEmpty, !messages[index].text.hasSuffix("\n") {
-                messages[index].text += "\n"
-            }
-        } else {
-            messages.append(
-                CodexMessage(
-                    id: itemID,
-                    role: .reasoning,
-                    title: "Thinking",
-                    text: "",
-                    status: "running"
-                )
-            )
-        }
-    }
-
-    private func markCompletedItem(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let item = object["item"]?.objectValue else {
-            return
-        }
-
-        let itemID = item["id"]?.stringValue ?? notificationItemID(in: object)
-        guard let itemID,
-              let index = messages.lastIndex(where: { $0.id == itemID }) else {
-            return
-        }
-
-        if let completed = CodexConversationTimeline.message(
-            from: .object(item),
-            turnID: notificationTurnID(in: object) ?? itemID
-        ) {
-            messages[index].role = completed.role
-            messages[index].title = completed.title
-            messages[index].text = completed.text
-        }
-
-        if item["type"]?.stringValue == "reasoning" {
-            messages[index].role = .reasoning
-            messages[index].title = "Thinking"
-        }
-        messages[index].status = "completed"
-    }
-
-    private func upsertStreamingMessage(
-        id: String,
-        role: CodexMessageRole,
-        title: String? = nil,
-        initialText: String = "",
-        delta: String? = nil
-    ) {
-        if let index = messages.lastIndex(where: { $0.id == id }) {
-            messages[index].role = role
-            messages[index].title = title
-            messages[index].status = "running"
-            if let delta {
-                messages[index].text += delta
-            } else if messages[index].text.isEmpty {
-                messages[index].text = initialText
-            }
-        } else {
-            messages.append(
-                CodexMessage(
-                    id: id,
-                    role: role,
-                    title: title,
-                    text: delta ?? initialText,
-                    status: "running"
-                )
-            )
-        }
-    }
-
-    private func isSelectedThread(_ object: [String: JSONValue]) -> Bool {
-        guard let selectedThreadID else {
-            return false
-        }
-
-        return object["threadId"]?.stringValue == selectedThreadID
-            || object["thread_id"]?.stringValue == selectedThreadID
-    }
-
-    private func streamingItemID(in object: [String: JSONValue]) -> String {
-        notificationItemID(in: object)
-            ?? notificationTurnID(in: object)
-            ?? "stream-\(selectedThreadID ?? uuid().uuidString)"
-    }
-
-    private func notificationItemID(in object: [String: JSONValue]) -> String? {
-        object["itemId"]?.stringValue ?? object["item_id"]?.stringValue
-    }
-
-    private func notificationTurnID(in object: [String: JSONValue]) -> String? {
-        object["turnId"]?.stringValue ?? object["turn_id"]?.stringValue
     }
 }
 
@@ -728,6 +594,23 @@ enum ProjectPresentation {
         let url = URL(fileURLWithPath: cwd)
         let parent = url.deletingLastPathComponent().path
         return parent == "/" ? cwd : parent
+    }
+}
+
+private extension CodexMobileViewModel.ConnectionPhase {
+    var logDescription: String {
+        switch self {
+        case .idle:
+            return "idle"
+        case .scanning:
+            return "scanning"
+        case .connecting:
+            return "connecting"
+        case .connected(let endpoint):
+            return "connected(\(endpoint.logDescription))"
+        case .failed(let message):
+            return "failed(\(message))"
+        }
     }
 }
 
