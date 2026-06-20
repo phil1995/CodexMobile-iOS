@@ -110,6 +110,7 @@ private struct MessageList: View {
                 .padding(.top, 14)
                 .padding(.bottom, 112)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.last?.id) { _, id in
                 guard let id else {
                     return
@@ -127,10 +128,11 @@ private struct ComposerBar: View {
 
     var body: some View {
         GlassPanel {
-            HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 TextField("Message", text: $model.composerText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
+                    .frame(minHeight: 28, alignment: .center)
                     .submitLabel(.send)
                     .onSubmit {
                         Task { await model.sendComposerMessage() }
