@@ -17,9 +17,18 @@ let package = Package(
             targets: ["CodexConnectionCLI"]
         )
     ],
+    dependencies: [
+        .package(
+            url: "https://github.com/CocoaLumberJack/CocoaLumberJack.git",
+            from: "3.9.1"
+        )
+    ],
     targets: [
         .target(
-            name: "CodexConnectionKit"
+            name: "CodexConnectionKit",
+            dependencies: [
+                .product(name: "CocoaLumberjackSwift", package: "CocoaLumberJack")
+            ]
         ),
         .executableTarget(
             name: "CodexConnectionCLI",

@@ -4,7 +4,9 @@ import Foundation
 @main
 struct CodexConnectionCLI {
     static func main() async {
-        let discovery = await CodexServiceDiscovery()
+        CodexLog.configure()
+
+        let discovery = CodexServiceDiscovery()
         let endpoints = await discovery.discover(timeout: 4)
         guard let endpoint = endpoints.first else {
             print("No codexmobile Bonjour services found.")

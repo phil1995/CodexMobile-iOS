@@ -132,6 +132,7 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
     }
 
     public func discover(timeout: TimeInterval = 4) async -> [CodexServerEndpoint] {
+        CodexLog.info("[discovery] Starting Bonjour search for _codexmobile._tcp. timeout=\(timeout)s")
         stop()
         resetDiscoveryState()
 
@@ -161,6 +162,7 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
         didFind service: NetService,
         moreComing: Bool
     ) {
+        CodexLog.debug("[discovery] Found service name=\(service.name) moreComing=\(moreComing)")
         lock.lock()
         services.append(service)
         lock.unlock()
@@ -184,6 +186,18 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
             return
         }
         endpoints.append(endpoint)
+        CodexLog.info("[discovery] Resolved service endpoint=\(endpoint.logDescription)")
+    }
+
+    public nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        CodexLog.warning("[discovery] Failed to resolve service name=\(sender.name) error=\(errorDict)")
+    }
+
+    public nonisolated func netServiceBrowser(
+        _ browser: NetServiceBrowser,
+        didNotSearch errorDict: [String: NSNumber]
+    ) {
+        CodexLog.error("[discovery] Bonjour search failed error=\(errorDict)")
     }
 
     private func resetDiscoveryState() {
@@ -211,7 +225,14 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
         lock.unlock()
 
         browser.stop()
+        CodexLog.info("[discovery] Finished Bonjour search endpoints=\(resolvedEndpoints.count)")
         continuation.resume(returning: resolvedEndpoints)
+    }
+}
+
+public extension CodexServerEndpoint {
+    var logDescription: String {
+        "\(name) \(host):\(port)"
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 public actor CodexClient {
     private struct RPCRequest: Encodable {
@@ -14,6 +15,21 @@ public actor CodexClient {
         let error: RPCError?
         let method: String?
         let params: JSONValue?
+    }
+
+    private struct InitializeParams: Encodable {
+        let clientInfo: ClientInfo
+        let capabilities: ClientCapabilities
+    }
+
+    private struct ClientInfo: Encodable {
+        let name: String
+        let title: String
+        let version: String
+    }
+
+    private struct ClientCapabilities: Encodable {
+        let experimentalApi: Bool
     }
 
     public struct RPCError: Codable, Error, Equatable, Sendable {
@@ -52,7 +68,7 @@ public actor CodexClient {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder.codex
 
-    private var webSocketTask: URLSessionWebSocketTask?
+    private var connection: NetworkConnection<WebSocket>?
     private var receiveTask: Task<Void, Never>?
     private var pendingResponses: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     private var timeoutTasks: [Int: Task<Void, Never>] = [:]
@@ -81,60 +97,64 @@ public actor CodexClient {
 
     deinit {
         receiveTask?.cancel()
-        webSocketTask?.cancel(with: .goingAway, reason: nil)
         notificationContinuation.finish()
         connectionEventContinuation.finish()
     }
 
     public func connect(to endpoint: CodexServerEndpoint) async throws {
         guard let url = endpoint.webSocketURL else {
+            CodexLog.error("[connection] Invalid WebSocket endpoint endpoint=\(endpoint.logDescription)")
             throw ClientError.invalidEndpoint
         }
 
-        disconnect()
+        await disconnect()
 
-        let request = URLRequest(url: url, timeoutInterval: 12)
-        let task = URLSession.shared.webSocketTask(with: request)
-        webSocketTask = task
+        CodexLog.info("[connection] Opening WebSocket endpoint=\(endpoint.logDescription) url=\(url.absoluteString)")
+        let connection = NetworkConnection(to: .url(url)) {
+            WebSocket { TCP() }
+                .autoReplyPing(true)
+        }
+        connection.onStateUpdate { [weak self] _, state in
+            Task {
+                await self?.handleConnectionState(state, endpoint: endpoint)
+            }
+        }
+        self.connection = connection
         connectedEndpoint = endpoint
-        task.resume()
 
         receiveTask = Task { [weak self] in
-            await self?.receiveLoop()
+            await self?.receiveLoop(for: connection)
         }
 
         do {
-            _ = try await rpc(
-                method: "initialize",
-                params: [
-                    "clientInfo": .object([
-                        "name": .string("CodexMobile"),
-                        "title": .string("Codex Mobile"),
-                        "version": .string("0.1.0")
-                    ]),
-                    "capabilities": .object([
-                        "experimentalApi": .bool(true)
-                    ])
-                ],
-                timeout: 12
+            try await performHandshake(
+                clientName: "CodexMobile",
+                clientTitle: "Codex Mobile",
+                clientVersion: "0.1.0",
+                using: connection
             )
-            try await notify(method: "initialized", params: nil)
+            CodexLog.info("[connection] Handshake completed endpoint=\(endpoint.logDescription)")
             connectionEventContinuation.yield(.connected(endpoint))
         } catch {
-            closeFailedConnection(with: error)
+            CodexLog.error("[connection] Handshake failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
+            await closeFailedConnection(with: error)
             throw error
         }
     }
 
-    public func disconnect() {
+    public func disconnect() async {
         let endpoint = connectedEndpoint
+        let connection = connection
         receiveTask?.cancel()
         receiveTask = nil
-        webSocketTask?.cancel(with: .goingAway, reason: nil)
-        webSocketTask = nil
+        self.connection = nil
         connectedEndpoint = nil
         finishPending(with: ClientError.disconnected)
+        if let connection {
+            try? await connection.close(reason: "Client disconnected")
+        }
         if let endpoint {
+            CodexLog.info("[connection] Disconnected endpoint=\(endpoint.logDescription)")
             connectionEventContinuation.yield(.disconnected(endpoint, reason: nil))
         }
     }
@@ -332,8 +352,30 @@ public actor CodexClient {
         return try response.decoded(as: TurnStartResponse.self).turn
     }
 
+    private func performHandshake(
+        clientName: String,
+        clientTitle: String,
+        clientVersion: String,
+        using connection: NetworkConnection<WebSocket>
+    ) async throws {
+        CodexLog.info("[connection] Performing handshake connectionID=\(connection.id)")
+        _ = try await rpc(
+            method: "initialize",
+            params: InitializeParams(
+                clientInfo: ClientInfo(
+                    name: clientName,
+                    title: clientTitle,
+                    version: clientVersion
+                ),
+                capabilities: ClientCapabilities(experimentalApi: true)
+            ),
+            timeout: 12
+        )
+        try await notify(method: "initialized", params: nil)
+    }
+
     private func notify(method: String, params: [String: JSONValue]?) async throws {
-        guard let webSocketTask else {
+        guard let connection else {
             throw ClientError.disconnected
         }
 
@@ -342,7 +384,18 @@ public actor CodexClient {
         guard let text = String(data: data, encoding: .utf8) else {
             throw ClientError.missingResponse
         }
-        try await webSocketTask.send(.string(text))
+        CodexLog.debug("[rpc] -> notification method=\(method) bytes=\(data.count)")
+        try await connection.send(text)
+    }
+
+    private func rpc<Params: Encodable>(
+        method: String,
+        params: Params,
+        timeout: TimeInterval = 30
+    ) async throws -> JSONValue {
+        let data = try encoder.encode(params)
+        let value = try decoder.decode(JSONValue.self, from: data)
+        return try await rpc(method: method, params: value.objectValue, timeout: timeout)
     }
 
     private func rpc(
@@ -350,7 +403,7 @@ public actor CodexClient {
         params: [String: JSONValue]?,
         timeout: TimeInterval = 30
     ) async throws -> JSONValue {
-        guard webSocketTask != nil else {
+        guard connection != nil else {
             throw ClientError.disconnected
         }
 
@@ -376,7 +429,7 @@ public actor CodexClient {
     }
 
     private func send(_ request: RPCRequest) async throws {
-        guard let webSocketTask else {
+        guard let connection else {
             throw ClientError.disconnected
         }
 
@@ -384,20 +437,26 @@ public actor CodexClient {
         guard let text = String(data: data, encoding: .utf8) else {
             throw ClientError.missingResponse
         }
-        try await webSocketTask.send(.string(text))
+        CodexLog.debug("[rpc] -> request id=\(request.id ?? -1) method=\(request.method) bytes=\(data.count)")
+        try await connection.send(text)
     }
 
-    private func receiveLoop() async {
+    private func receiveLoop(for connection: NetworkConnection<WebSocket>) async {
+        CodexLog.debug("[connection] Receive loop started connectionID=\(connection.id)")
         while !Task.isCancelled {
-            guard let webSocketTask else {
+            guard self.connection === connection else {
                 finishPending(with: ClientError.disconnected)
                 return
             }
 
             do {
-                let message = try await webSocketTask.receive()
+                let message = try await connection.receive()
                 try handle(message: message)
+            } catch is CancellationError {
+                CodexLog.debug("[connection] Receive loop cancelled connectionID=\(connection.id)")
+                return
             } catch {
+                CodexLog.error("[connection] Receive loop failed connectionID=\(connection.id) error=\(CodexLog.describe(error))")
                 closeAfterReceiveFailure(error)
                 return
             }
@@ -406,54 +465,54 @@ public actor CodexClient {
 
     private func closeAfterReceiveFailure(_ error: Error) {
         let endpoint = connectedEndpoint
-        webSocketTask?.cancel(with: .goingAway, reason: nil)
-        webSocketTask = nil
+        connection = nil
         connectedEndpoint = nil
         receiveTask = nil
         finishPending(with: error)
         if let endpoint {
+            CodexLog.warning("[connection] Closed after receive failure endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
             connectionEventContinuation.yield(.disconnected(endpoint, reason: error.localizedDescription))
         }
     }
 
-    private func closeFailedConnection(with error: Error) {
+    private func closeFailedConnection(with error: Error) async {
+        let connection = connection
         receiveTask?.cancel()
         receiveTask = nil
-        webSocketTask?.cancel(with: .goingAway, reason: nil)
-        webSocketTask = nil
+        self.connection = nil
         connectedEndpoint = nil
         finishPending(with: error)
+        if let connection {
+            try? await connection.close(reason: "Connection failed")
+        }
     }
 
-    private func handle(message: URLSessionWebSocketTask.Message) throws {
-        let data: Data
-        switch message {
-        case .data(let value):
-            data = value
-        case .string(let value):
-            data = Data(value.utf8)
-        @unknown default:
-            return
-        }
+    private func handle(message: WebSocket.Message<Data>) throws {
+        let data = message.content
 
         let response = try decoder.decode(RPCResponse.self, from: data)
         if let method = response.method {
+            CodexLog.debug("[rpc] <- notification method=\(method) bytes=\(data.count)")
             notificationContinuation.yield(CodexServerNotification(method: method, params: response.params))
             return
         }
 
         guard let id = response.id?.intValue else {
+            CodexLog.warning("[rpc] <- response missing id bytes=\(data.count)")
             return
         }
 
         if let error = response.error {
+            CodexLog.warning("[rpc] <- error id=\(id) code=\(error.code.map(String.init) ?? "nil") message=\(error.message)")
             failRequestIfPending(id, error: ClientError.server(error))
             return
         }
 
         guard let continuation = pendingResponses.removeValue(forKey: id) else {
+            CodexLog.warning("[rpc] <- unexpected response id=\(id) bytes=\(data.count)")
             return
         }
+        CodexLog.debug("[rpc] <- response id=\(id) bytes=\(data.count)")
         timeoutTasks[id]?.cancel()
         timeoutTasks.removeValue(forKey: id)
         continuation.resume(returning: response.result ?? .null)
@@ -463,6 +522,7 @@ public actor CodexClient {
         guard let continuation = pendingResponses.removeValue(forKey: id) else {
             return
         }
+        CodexLog.warning("[rpc] Failing pending request id=\(id) error=\(CodexLog.describe(error))")
         timeoutTasks[id]?.cancel()
         timeoutTasks.removeValue(forKey: id)
         continuation.resume(throwing: error)
@@ -476,6 +536,32 @@ public actor CodexClient {
 
         for continuation in continuations.values {
             continuation.resume(throwing: error)
+        }
+    }
+
+    private func handleConnectionState(
+        _ state: NetworkChannel<WebSocket>.State,
+        endpoint: CodexServerEndpoint
+    ) {
+        switch state {
+        case .setup:
+            CodexLog.debug("[connection] State setup endpoint=\(endpoint.logDescription)")
+        case .preparing:
+            CodexLog.debug("[connection] State preparing endpoint=\(endpoint.logDescription)")
+        case .ready:
+            CodexLog.info("[connection] Transport ready endpoint=\(endpoint.logDescription)")
+        case .waiting(let error):
+            CodexLog.warning("[connection] State waiting endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
+        case .failed(let error):
+            CodexLog.error("[connection] State failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
+            guard connectedEndpoint?.id == endpoint.id else {
+                return
+            }
+            closeAfterReceiveFailure(error)
+        case .cancelled:
+            CodexLog.info("[connection] State cancelled endpoint=\(endpoint.logDescription)")
+        @unknown default:
+            CodexLog.warning("[connection] State unknown endpoint=\(endpoint.logDescription)")
         }
     }
 }
