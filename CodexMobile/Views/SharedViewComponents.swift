@@ -77,34 +77,47 @@ struct MessageBubble: View {
                 Spacer(minLength: 48)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                if let title = message.title {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-
-                Text(message.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let status = message.status, status != "completed" {
-                    Text(status)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+            if message.role == .reasoning {
+                ReasoningMessageBubble(message: message)
+                    .frame(maxWidth: 680, alignment: .leading)
+            } else {
+                StandardMessageBubble(message: message)
+                    .frame(maxWidth: 680, alignment: message.role == .user ? .trailing : .leading)
             }
-            .padding(12)
-            .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .frame(maxWidth: 680, alignment: message.role == .user ? .trailing : .leading)
 
             if message.role != .user {
                 Spacer(minLength: 48)
             }
         }
+    }
+}
+
+private struct StandardMessageBubble: View {
+    let message: CodexMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title = message.title {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(message.text)
+                .font(.body)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let status = message.status, status != "completed" {
+                Text(status)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .foregroundStyle(foreground)
+        .background(background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var foreground: Color {
@@ -117,10 +130,72 @@ struct MessageBubble: View {
             .blue
         case .tool:
             Color(.tertiarySystemFill)
-        case .reasoning:
-            Color(.secondarySystemFill)
         case .assistant, .system:
             .clear
+        case .reasoning:
+            .clear
+        }
+    }
+}
+
+private struct ReasoningMessageBubble: View {
+    let message: CodexMessage
+    @State private var isExpanded: Bool
+
+    init(message: CodexMessage) {
+        self.message = message
+        _isExpanded = State(initialValue: !message.isCollapsedByDefault)
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: expansion) {
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+            }
+        } label: {
+            ReasoningMessageHeader(isStreaming: message.isStreaming)
+        }
+        .tint(.secondary)
+        .padding(12)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onChange(of: message.isCollapsedByDefault) { _, isCollapsedByDefault in
+            isExpanded = !isCollapsedByDefault
+        }
+    }
+
+    private var expansion: Binding<Bool> {
+        Binding(
+            get: {
+                message.isStreaming || isExpanded
+            },
+            set: { newValue in
+                isExpanded = newValue
+            }
+        )
+    }
+}
+
+private struct ReasoningMessageHeader: View {
+    let isStreaming: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if isStreaming {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+
+            Text("Thinking")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
         }
     }
 }

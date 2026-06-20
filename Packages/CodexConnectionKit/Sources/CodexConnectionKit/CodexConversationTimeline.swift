@@ -28,6 +28,18 @@ public struct CodexMessage: Identifiable, Equatable, Sendable {
         self.text = text
         self.status = status
     }
+
+    public var isStreaming: Bool {
+        guard let status else {
+            return false
+        }
+
+        return status == "running" || status == "inProgress" || status == "in_progress"
+    }
+
+    public var isCollapsedByDefault: Bool {
+        role == .reasoning && !isStreaming
+    }
 }
 
 public enum CodexConversationTimeline {
@@ -61,7 +73,7 @@ public enum CodexConversationTimeline {
             let summary = object["summary"]?.arrayValue?.compactMap(\.stringValue) ?? []
             let content = object["content"]?.arrayValue?.compactMap(\.stringValue) ?? []
             let text = (summary + content).joined(separator: "\n")
-            return text.isEmpty ? nil : CodexMessage(id: id, role: .reasoning, title: "Reasoning", text: text, status: status)
+            return text.isEmpty ? nil : CodexMessage(id: id, role: .reasoning, title: "Thinking", text: text, status: status)
 
         case "plan":
             let text = object["text"]?.stringValue ?? ""

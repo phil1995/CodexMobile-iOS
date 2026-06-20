@@ -8,6 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		4B1000012F60000000AAA001 /* CodexConnectionKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B1000022F60000000AAA001 /* CodexConnectionKit */; };
+		4B2000012F71000000AAA001 /* Dependencies in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000052F71000000AAA001 /* Dependencies */; };
+		4B2000022F71000000AAA001 /* DependenciesMacros in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000062F71000000AAA001 /* DependenciesMacros */; };
+		4B2000032F71000000AAA001 /* CodexConnectionKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000082F71000000AAA001 /* CodexConnectionKit */; };
+		4B2000042F71000000AAA001 /* Dependencies in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2000092F71000000AAA001 /* Dependencies */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -57,6 +61,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				4B1000012F60000000AAA001 /* CodexConnectionKit in Frameworks */,
+				4B2000012F71000000AAA001 /* Dependencies in Frameworks */,
+				4B2000022F71000000AAA001 /* DependenciesMacros in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -64,6 +70,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4B2000032F71000000AAA001 /* CodexConnectionKit in Frameworks */,
+				4B2000042F71000000AAA001 /* Dependencies in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -109,6 +117,8 @@
 			name = CodexMobile;
 			packageProductDependencies = (
 				4B1000022F60000000AAA001 /* CodexConnectionKit */,
+				4B2000052F71000000AAA001 /* Dependencies */,
+				4B2000062F71000000AAA001 /* DependenciesMacros */,
 			);
 			productName = CodexMobile;
 			productReference = 4A55C8742F49F089002FA679 /* CodexMobile.app */;
@@ -132,6 +142,8 @@
 			);
 			name = CodexMobileTests;
 			packageProductDependencies = (
+				4B2000082F71000000AAA001 /* CodexConnectionKit */,
+				4B2000092F71000000AAA001 /* Dependencies */,
 			);
 			productName = CodexMobileTests;
 			productReference = 4A55C8812F49F08A002FA679 /* CodexMobileTests.xctest */;
@@ -167,6 +179,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */,
+				4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4A55C8752F49F089002FA679 /* Products */;
@@ -498,11 +511,42 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/pointfreeco/swift-dependencies";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.13.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		4B1000022F60000000AAA001 /* CodexConnectionKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */;
 			productName = CodexConnectionKit;
+		};
+		4B2000052F71000000AAA001 /* Dependencies */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */;
+			productName = Dependencies;
+		};
+		4B2000062F71000000AAA001 /* DependenciesMacros */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */;
+			productName = DependenciesMacros;
+		};
+		4B2000082F71000000AAA001 /* CodexConnectionKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4B1000032F60000000AAA001 /* XCLocalSwiftPackageReference "Packages/CodexConnectionKit" */;
+			productName = CodexConnectionKit;
+		};
+		4B2000092F71000000AAA001 /* Dependencies */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4B2000072F71000000AAA001 /* XCRemoteSwiftPackageReference "swift-dependencies" */;
+			productName = Dependencies;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

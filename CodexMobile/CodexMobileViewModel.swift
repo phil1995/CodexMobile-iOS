@@ -1,4 +1,5 @@
 import CodexConnectionKit
+import Dependencies
 import Foundation
 import Observation
 
@@ -36,10 +37,16 @@ final class CodexMobileViewModel {
     var isSending = false
     var statusMessage: String?
 
-    @ObservationIgnored private let discovery = CodexServiceDiscovery()
-    @ObservationIgnored private let client = CodexClient()
+    @ObservationIgnored @Dependency(\.codexServiceDiscovery) private var discovery
+    @ObservationIgnored @Dependency(\.codexServerClient) private var client
+    @ObservationIgnored @Dependency(\.continuousClock) private var clock
+    @ObservationIgnored @Dependency(\.uuid) private var uuid
     @ObservationIgnored private var notificationTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionEventTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var didBootstrap = false
+    @ObservationIgnored private var shouldMaintainConnection = false
+    @ObservationIgnored private var preferredEndpoint: CodexServerEndpoint?
 
     var visibleThreads: [CodexThread] {
         guard let selectedProjectCWD else {
@@ -91,11 +98,16 @@ final class CodexMobileViewModel {
         return endpoint.name.removingCodexMobilePrefix
     }
 
+    var isReconnecting: Bool {
+        shouldMaintainConnection && !phase.isConnected
+    }
+
     func bootstrap() async {
         guard !didBootstrap else {
             return
         }
         didBootstrap = true
+        startListeningForConnectionEvents()
         await scanAndConnect()
     }
 
@@ -119,22 +131,30 @@ final class CodexMobileViewModel {
     }
 
     func connect(to endpoint: CodexServerEndpoint) async {
+        startListeningForConnectionEvents()
         phase = .connecting
         statusMessage = nil
 
         do {
-            try await client.connect(to: endpoint)
+            try await client.connect(endpoint: endpoint)
             isRefreshing = true
+            shouldMaintainConnection = true
+            preferredEndpoint = endpoint
             phase = .connected(endpoint)
             startListeningForServerEvents()
             await refreshServerState()
         } catch {
             phase = .failed(error.localizedDescription)
             statusMessage = error.localizedDescription
+            scheduleReconnectIfNeeded()
         }
     }
 
     func disconnect() {
+        shouldMaintainConnection = false
+        preferredEndpoint = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
         notificationTask?.cancel()
         notificationTask = nil
         Task {
@@ -157,9 +177,9 @@ final class CodexMobileViewModel {
         defer { isRefreshing = false }
 
         do {
-            async let fetchedThreads = client.listThreads()
+            async let fetchedThreads = client.listThreads(cwd: nil)
             async let fetchedProjects = client.listProjects()
-            async let fetchedModels = client.listModels()
+            async let fetchedModels = client.listModels(includeHidden: false)
             async let fetchedConfig = client.readConfig(cwd: selectedProjectCWD)
 
             threads = try await fetchedThreads
@@ -172,8 +192,33 @@ final class CodexMobileViewModel {
             statusMessage = nil
         } catch {
             statusMessage = error.localizedDescription
-            phase = .failed(error.localizedDescription)
+            if shouldMaintainConnection {
+                phase = .connecting
+                statusMessage = "Connection lost. Reconnecting..."
+                scheduleReconnectIfNeeded()
+            } else {
+                phase = .failed(error.localizedDescription)
+            }
         }
+    }
+
+    func reconnectIfNeededAfterForeground() async {
+        startListeningForConnectionEvents()
+
+        guard shouldMaintainConnection, let endpoint = preferredEndpoint else {
+            return
+        }
+
+        if phase.isConnected {
+            await refreshServerState()
+            return
+        }
+
+        guard phase != .connecting else {
+            return
+        }
+
+        await reconnect(to: endpoint)
     }
 
     func selectProject(_ cwd: String?) async {
@@ -274,7 +319,7 @@ final class CodexMobileViewModel {
         isSending = true
         messages.append(
             CodexMessage(
-                id: "local-\(UUID().uuidString)",
+                id: "local-\(uuid().uuidString)",
                 role: .user,
                 text: text
             )
@@ -288,7 +333,7 @@ final class CodexMobileViewModel {
                 model: selectedModelRequestValue,
                 reasoningEffort: selectedReasoning
             )
-            try? await Task.sleep(nanoseconds: 800_000_000)
+            try? await clock.sleep(for: .milliseconds(800))
             await refreshSelectedThread()
             await refreshThreadsOnly()
         } catch {
@@ -317,7 +362,7 @@ final class CodexMobileViewModel {
         }
 
         do {
-            async let fetchedThreads = client.listThreads()
+            async let fetchedThreads = client.listThreads(cwd: nil)
             async let fetchedProjects = client.listProjects()
             threads = try await fetchedThreads
             projects = try await fetchedProjects
@@ -391,17 +436,112 @@ final class CodexMobileViewModel {
                 return
             }
 
-            for await notification in client.notifications {
+            for await notification in client.notifications() {
                 await handle(notification)
             }
         }
     }
 
+    private func startListeningForConnectionEvents() {
+        guard connectionEventTask == nil else {
+            return
+        }
+
+        connectionEventTask = Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+
+            for await event in client.connectionEvents() {
+                await handle(event)
+            }
+        }
+    }
+
+    private func handle(_ event: CodexConnectionEvent) async {
+        switch event {
+        case .connected:
+            break
+        case .disconnected(let endpoint, _):
+            guard shouldMaintainConnection,
+                  preferredEndpoint?.id == endpoint.id,
+                  phase != .connecting else {
+                return
+            }
+
+            notificationTask?.cancel()
+            notificationTask = nil
+            phase = .connecting
+            statusMessage = "Connection lost. Reconnecting..."
+            scheduleReconnectIfNeeded()
+        }
+    }
+
+    private func scheduleReconnectIfNeeded() {
+        guard shouldMaintainConnection,
+              preferredEndpoint != nil,
+              reconnectTask == nil else {
+            return
+        }
+
+        reconnectTask = Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+
+            while !Task.isCancelled,
+                  shouldMaintainConnection,
+                  let endpoint = preferredEndpoint,
+                  !phase.isConnected {
+                try? await clock.sleep(for: .seconds(2))
+                guard !Task.isCancelled,
+                      shouldMaintainConnection,
+                      !phase.isConnected else {
+                    break
+                }
+                await reconnect(to: endpoint)
+            }
+
+            reconnectTask = nil
+        }
+    }
+
+    private func reconnect(to endpoint: CodexServerEndpoint) async {
+        guard shouldMaintainConnection else {
+            return
+        }
+
+        phase = .connecting
+        statusMessage = "Reconnecting..."
+
+        do {
+            try await client.connect(endpoint: endpoint)
+            phase = .connected(endpoint)
+            statusMessage = nil
+            startListeningForServerEvents()
+            await refreshServerState()
+        } catch {
+            phase = .connecting
+            statusMessage = "Connection lost. Reconnecting..."
+            scheduleReconnectIfNeeded()
+        }
+    }
+
     private func handle(_ notification: CodexServerNotification) async {
         switch notification.method {
+        case "item/started":
+            applyStartedItem(notification.params)
         case "item/agentMessage/delta":
             applyAgentDelta(notification.params)
-        case "turn/completed", "item/completed", "thread/name/updated", "thread/tokenUsage/updated":
+        case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+            applyReasoningDelta(notification.params)
+        case "item/reasoning/summaryPartAdded":
+            applyReasoningPartStarted(notification.params)
+        case "item/completed":
+            markCompletedItem(notification.params)
+            await refreshSelectedThread()
+            await refreshThreadsOnly()
+        case "turn/completed", "thread/name/updated", "thread/tokenUsage/updated":
             await refreshSelectedThread()
             await refreshThreadsOnly()
         case "thread/started", "thread/archived", "thread/unarchived":
@@ -414,30 +554,167 @@ final class CodexMobileViewModel {
         }
     }
 
+    private func applyStartedItem(_ params: JSONValue?) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object),
+              let item = object["item"]?.objectValue,
+              item["type"]?.stringValue == "reasoning" else {
+            return
+        }
+
+        let itemID = item["id"]?.stringValue
+            ?? notificationItemID(in: object)
+            ?? streamingItemID(in: object)
+        let turnID = notificationTurnID(in: object) ?? itemID
+        let initialText = CodexConversationTimeline
+            .message(from: .object(item), turnID: turnID)?
+            .text ?? ""
+
+        upsertStreamingMessage(
+            id: itemID,
+            role: .reasoning,
+            title: "Thinking",
+            initialText: initialText
+        )
+    }
+
     private func applyAgentDelta(_ params: JSONValue?) {
         guard let object = params?.objectValue,
-              object["threadId"]?.stringValue == selectedThreadID,
+              isSelectedThread(object),
               let delta = object["delta"]?.stringValue,
               !delta.isEmpty else {
             return
         }
 
-        let itemID = object["itemId"]?.stringValue
-            ?? object["turnId"]?.stringValue
-            ?? "stream-\(selectedThreadID ?? UUID().uuidString)"
+        upsertStreamingMessage(
+            id: streamingItemID(in: object),
+            role: .assistant,
+            delta: delta
+        )
+    }
 
+    private func applyReasoningDelta(_ params: JSONValue?) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object),
+              let delta = object["delta"]?.stringValue,
+              !delta.isEmpty else {
+            return
+        }
+
+        upsertStreamingMessage(
+            id: streamingItemID(in: object),
+            role: .reasoning,
+            title: "Thinking",
+            delta: delta
+        )
+    }
+
+    private func applyReasoningPartStarted(_ params: JSONValue?) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object) else {
+            return
+        }
+
+        let itemID = streamingItemID(in: object)
         if let index = messages.lastIndex(where: { $0.id == itemID }) {
-            messages[index].text += delta
+            messages[index].role = .reasoning
+            messages[index].title = "Thinking"
+            messages[index].status = "running"
+            if !messages[index].text.isEmpty, !messages[index].text.hasSuffix("\n") {
+                messages[index].text += "\n"
+            }
         } else {
             messages.append(
                 CodexMessage(
                     id: itemID,
-                    role: .assistant,
-                    text: delta,
+                    role: .reasoning,
+                    title: "Thinking",
+                    text: "",
                     status: "running"
                 )
             )
         }
+    }
+
+    private func markCompletedItem(_ params: JSONValue?) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object),
+              let item = object["item"]?.objectValue else {
+            return
+        }
+
+        let itemID = item["id"]?.stringValue ?? notificationItemID(in: object)
+        guard let itemID,
+              let index = messages.lastIndex(where: { $0.id == itemID }) else {
+            return
+        }
+
+        if let completed = CodexConversationTimeline.message(
+            from: .object(item),
+            turnID: notificationTurnID(in: object) ?? itemID
+        ) {
+            messages[index].role = completed.role
+            messages[index].title = completed.title
+            messages[index].text = completed.text
+        }
+
+        if item["type"]?.stringValue == "reasoning" {
+            messages[index].role = .reasoning
+            messages[index].title = "Thinking"
+        }
+        messages[index].status = "completed"
+    }
+
+    private func upsertStreamingMessage(
+        id: String,
+        role: CodexMessageRole,
+        title: String? = nil,
+        initialText: String = "",
+        delta: String? = nil
+    ) {
+        if let index = messages.lastIndex(where: { $0.id == id }) {
+            messages[index].role = role
+            messages[index].title = title
+            messages[index].status = "running"
+            if let delta {
+                messages[index].text += delta
+            } else if messages[index].text.isEmpty {
+                messages[index].text = initialText
+            }
+        } else {
+            messages.append(
+                CodexMessage(
+                    id: id,
+                    role: role,
+                    title: title,
+                    text: delta ?? initialText,
+                    status: "running"
+                )
+            )
+        }
+    }
+
+    private func isSelectedThread(_ object: [String: JSONValue]) -> Bool {
+        guard let selectedThreadID else {
+            return false
+        }
+
+        return object["threadId"]?.stringValue == selectedThreadID
+            || object["thread_id"]?.stringValue == selectedThreadID
+    }
+
+    private func streamingItemID(in object: [String: JSONValue]) -> String {
+        notificationItemID(in: object)
+            ?? notificationTurnID(in: object)
+            ?? "stream-\(selectedThreadID ?? uuid().uuidString)"
+    }
+
+    private func notificationItemID(in object: [String: JSONValue]) -> String? {
+        object["itemId"]?.stringValue ?? object["item_id"]?.stringValue
+    }
+
+    private func notificationTurnID(in object: [String: JSONValue]) -> String? {
+        object["turnId"]?.stringValue ?? object["turn_id"]?.stringValue
     }
 }
 

@@ -114,6 +114,11 @@ public struct CodexServerEndpoint: Identifiable, Hashable, Sendable {
     }
 }
 
+public enum CodexConnectionEvent: Equatable, Sendable {
+    case connected(CodexServerEndpoint)
+    case disconnected(CodexServerEndpoint, reason: String?)
+}
+
 public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate, @unchecked Sendable {
     private let browser = NetServiceBrowser()
     private let lock = NSLock()

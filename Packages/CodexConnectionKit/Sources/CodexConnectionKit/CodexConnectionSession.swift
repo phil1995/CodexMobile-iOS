@@ -45,8 +45,10 @@ public actor CodexClient {
     }
 
     public nonisolated let notifications: AsyncStream<CodexServerNotification>
+    public nonisolated let connectionEvents: AsyncStream<CodexConnectionEvent>
 
     private let notificationContinuation: AsyncStream<CodexServerNotification>.Continuation
+    private let connectionEventContinuation: AsyncStream<CodexConnectionEvent>.Continuation
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder.codex
 
@@ -66,12 +68,22 @@ public actor CodexClient {
             fatalError("Could not create notification stream")
         }
         self.notificationContinuation = continuation
+
+        var connectionEventContinuation: AsyncStream<CodexConnectionEvent>.Continuation?
+        self.connectionEvents = AsyncStream { streamContinuation in
+            connectionEventContinuation = streamContinuation
+        }
+        guard let connectionEventContinuation else {
+            fatalError("Could not create connection event stream")
+        }
+        self.connectionEventContinuation = connectionEventContinuation
     }
 
     deinit {
         receiveTask?.cancel()
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         notificationContinuation.finish()
+        connectionEventContinuation.finish()
     }
 
     public func connect(to endpoint: CodexServerEndpoint) async throws {
@@ -91,30 +103,40 @@ public actor CodexClient {
             await self?.receiveLoop()
         }
 
-        _ = try await rpc(
-            method: "initialize",
-            params: [
-                "clientInfo": .object([
-                    "name": .string("CodexMobile"),
-                    "title": .string("Codex Mobile"),
-                    "version": .string("0.1.0")
-                ]),
-                "capabilities": .object([
-                    "experimentalApi": .bool(true)
-                ])
-            ],
-            timeout: 12
-        )
-        try await notify(method: "initialized", params: nil)
+        do {
+            _ = try await rpc(
+                method: "initialize",
+                params: [
+                    "clientInfo": .object([
+                        "name": .string("CodexMobile"),
+                        "title": .string("Codex Mobile"),
+                        "version": .string("0.1.0")
+                    ]),
+                    "capabilities": .object([
+                        "experimentalApi": .bool(true)
+                    ])
+                ],
+                timeout: 12
+            )
+            try await notify(method: "initialized", params: nil)
+            connectionEventContinuation.yield(.connected(endpoint))
+        } catch {
+            closeFailedConnection(with: error)
+            throw error
+        }
     }
 
     public func disconnect() {
+        let endpoint = connectedEndpoint
         receiveTask?.cancel()
         receiveTask = nil
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
         connectedEndpoint = nil
         finishPending(with: ClientError.disconnected)
+        if let endpoint {
+            connectionEventContinuation.yield(.disconnected(endpoint, reason: nil))
+        }
     }
 
     public func listModels(includeHidden: Bool = false) async throws -> [CodexModel] {
@@ -376,10 +398,31 @@ public actor CodexClient {
                 let message = try await webSocketTask.receive()
                 try handle(message: message)
             } catch {
-                finishPending(with: error)
+                closeAfterReceiveFailure(error)
                 return
             }
         }
+    }
+
+    private func closeAfterReceiveFailure(_ error: Error) {
+        let endpoint = connectedEndpoint
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        connectedEndpoint = nil
+        receiveTask = nil
+        finishPending(with: error)
+        if let endpoint {
+            connectionEventContinuation.yield(.disconnected(endpoint, reason: error.localizedDescription))
+        }
+    }
+
+    private func closeFailedConnection(with error: Error) {
+        receiveTask?.cancel()
+        receiveTask = nil
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        connectedEndpoint = nil
+        finishPending(with: error)
     }
 
     private func handle(message: URLSessionWebSocketTask.Message) throws {

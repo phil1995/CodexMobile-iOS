@@ -19,9 +19,17 @@ struct ThreadConversationView: View {
             )
         }
         .safeAreaInset(edge: .bottom) {
-            ComposerBar(model: model)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
+            VStack(spacing: 8) {
+                if model.isReconnecting {
+                    ReconnectingToast()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                ComposerBar(model: model)
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            .animation(.snappy(duration: 0.22), value: model.isReconnecting)
         }
     }
 
@@ -65,6 +73,24 @@ private struct ConversationNavigationToolbar: ToolbarContent {
                     .lineLimit(1)
             }
         }
+    }
+}
+
+private struct ReconnectingToast: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+
+            Text("Reconnecting to Codex")
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
