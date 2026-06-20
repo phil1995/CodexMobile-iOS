@@ -220,7 +220,7 @@ extension CodexReasoningEffort {
         case .high:
             "High"
         case .xhigh:
-            "X High"
+            "Extra High"
         }
     }
 }
