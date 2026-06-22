@@ -340,6 +340,7 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
     public let cwd: String
     public let modelProvider: String
     public let source: String
+    public let activeTurnID: String?
     public let createdAt: Date?
     public let updatedAt: Date?
     public let turns: [CodexTurn]
@@ -351,6 +352,8 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
         case cwd
         case modelProvider
         case source
+        case activeTurnID = "activeTurnId"
+        case activeTurnIDSnake = "active_turn_id"
         case createdAt
         case createdAtSnake = "created_at"
         case updatedAt
@@ -364,6 +367,7 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
         cwd: String,
         modelProvider: String,
         source: String,
+        activeTurnID: String? = nil,
         createdAt: Date?,
         updatedAt: Date?,
         turns: [CodexTurn]
@@ -373,6 +377,7 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
         self.cwd = cwd
         self.modelProvider = modelProvider
         self.source = source
+        self.activeTurnID = Self.normalizedID(activeTurnID)
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.turns = turns
@@ -387,6 +392,9 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
         self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? "Unknown CWD"
         self.modelProvider = try container.decodeIfPresent(String.self, forKey: .modelProvider) ?? "unknown"
         self.source = (try? container.decodeIfPresent(String.self, forKey: .source)) ?? "unknown"
+        let activeTurnID = try container.decodeIfPresent(String.self, forKey: .activeTurnID)
+        let activeTurnIDSnake = try container.decodeIfPresent(String.self, forKey: .activeTurnIDSnake)
+        self.activeTurnID = Self.normalizedID(activeTurnID ?? activeTurnIDSnake)
         self.createdAt = try Self.decodeDate(from: container, primary: .createdAt, fallback: .createdAtSnake)
         self.updatedAt = try Self.decodeDate(from: container, primary: .updatedAt, fallback: .updatedAtSnake)
         self.turns = try container.decodeIfPresent([CodexTurn].self, forKey: .turns) ?? []
@@ -399,9 +407,18 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
         try container.encode(cwd, forKey: .cwd)
         try container.encode(modelProvider, forKey: .modelProvider)
         try container.encode(source, forKey: .source)
+        try container.encodeIfPresent(activeTurnID, forKey: .activeTurnID)
         try container.encodeIfPresent(createdAt?.timeIntervalSince1970, forKey: .createdAt)
         try container.encodeIfPresent(updatedAt?.timeIntervalSince1970, forKey: .updatedAt)
         try container.encode(turns, forKey: .turns)
+    }
+
+    public var currentActiveTurnID: String? {
+        if let activeTurnID {
+            return activeTurnID
+        }
+
+        return turns.last(where: \.isActive)?.id
     }
 
     private static func decodeDate(
@@ -422,6 +439,15 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
             return ISO8601DateFormatter().date(from: value)
         }
         return nil
+    }
+
+    private static func normalizedID(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+
+        return value
     }
 }
 
@@ -447,6 +473,15 @@ public struct CodexTurn: Codable, Equatable, Identifiable, Sendable {
         self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
         self.status = try container.decodeIfPresent(String.self, forKey: .status) ?? "unknown"
         self.items = try container.decodeIfPresent([JSONValue].self, forKey: .items) ?? []
+    }
+
+    public var isActive: Bool {
+        let normalized = status
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "")
+
+        return normalized == "running" || normalized == "inprogress"
     }
 }
 

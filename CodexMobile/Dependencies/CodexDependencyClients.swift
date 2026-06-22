@@ -92,6 +92,11 @@ nonisolated struct CodexServerClient: Sendable {
         _ model: String?,
         _ reasoningEffort: CodexReasoningEffort?
     ) async throws -> CodexTurn
+    var steerTurn: @Sendable (
+        _ threadID: String,
+        _ expectedTurnID: String,
+        _ text: String
+    ) async throws -> String
 }
 
 extension CodexServerClient {
@@ -141,6 +146,13 @@ extension CodexServerClient {
                     cwd: cwd,
                     model: model,
                     reasoningEffort: reasoningEffort
+                )
+            },
+            steerTurn: { threadID, expectedTurnID, text in
+                try await client.steerTurn(
+                    threadID: threadID,
+                    expectedTurnID: expectedTurnID,
+                    text: text
                 )
             }
         )

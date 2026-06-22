@@ -134,6 +134,23 @@ private struct ComposerBar: View {
     var body: some View {
         GlassPanel {
             VStack(spacing: 10) {
+                if conversation.isTurnActive {
+                    ComposerSendModePicker(selection: $conversation.composerSendMode)
+                }
+
+                if !conversation.queuedComposerMessages.isEmpty {
+                    QueuedComposerMessagesView(
+                        messages: conversation.queuedComposerMessages,
+                        isTurnActive: conversation.isTurnActive,
+                        onSteer: { message in
+                            Task { await model.steerQueuedMessage(message) }
+                        },
+                        onDelete: { message in
+                            model.deleteQueuedMessage(message)
+                        }
+                    )
+                }
+
                 TextField("Message", text: $conversation.composerText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
@@ -151,11 +168,123 @@ private struct ComposerBar: View {
                     Button {
                         Task { await sendMessage() }
                     } label: {
-                        Image(systemName: conversation.isSending ? "hourglass" : "arrow.up")
+                        Image(systemName: sendButtonSystemName)
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.glassProminent)
-                    .disabled(conversation.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversation.isSending)
+                    .disabled(sendButtonIsDisabled)
+                    .accessibilityLabel(sendButtonAccessibilityLabel)
+                }
+            }
+        }
+    }
+
+    private var sendButtonSystemName: String {
+        if conversation.isSending {
+            return "hourglass"
+        }
+
+        guard conversation.isTurnActive else {
+            return "arrow.up"
+        }
+
+        switch conversation.composerSendMode {
+        case .queue:
+            return "text.badge.plus"
+        case .steer:
+            return "arrow.turn.down.right"
+        }
+    }
+
+    private var sendButtonIsDisabled: Bool {
+        conversation.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversation.isSending
+    }
+
+    private var sendButtonAccessibilityLabel: String {
+        if conversation.isSending {
+            return "Sending message"
+        }
+
+        guard conversation.isTurnActive else {
+            return "Send message"
+        }
+
+        switch conversation.composerSendMode {
+        case .queue:
+            return "Queue message"
+        case .steer:
+            return "Steer active turn"
+        }
+    }
+}
+
+private struct ComposerSendModePicker: View {
+    @Binding var selection: ConversationSendMode
+
+    var body: some View {
+        Picker("Send mode", selection: $selection) {
+            Text("Queue")
+                .tag(ConversationSendMode.queue)
+            Text("Steer")
+                .tag(ConversationSendMode.steer)
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+    }
+}
+
+private struct QueuedComposerMessagesView: View {
+    let messages: [QueuedComposerMessage]
+    let isTurnActive: Bool
+    let onSteer: (QueuedComposerMessage) -> Void
+    let onDelete: (QueuedComposerMessage) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Text("Queued Next")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 0)
+
+                Text("\(messages.count)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            ForEach(messages) { message in
+                HStack(alignment: .center, spacing: 8) {
+                    Text(message.text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if isTurnActive {
+                        Button {
+                            onSteer(message)
+                        } label: {
+                            Image(systemName: "arrow.turn.down.right")
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Steer queued message")
+                    }
+
+                    Button {
+                        onDelete(message)
+                    } label: {
+                        Image(systemName: "trash")
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete queued message")
                 }
             }
         }

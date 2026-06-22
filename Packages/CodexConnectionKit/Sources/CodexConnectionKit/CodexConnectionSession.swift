@@ -353,6 +353,28 @@ public actor CodexClient {
         return try response.decoded(as: TurnStartResponse.self).turn
     }
 
+    public func steerTurn(
+        threadID: String,
+        expectedTurnID: String,
+        text: String
+    ) async throws -> String {
+        let response = try await rpc(
+            method: "turn/steer",
+            params: [
+                "threadId": .string(threadID),
+                "expectedTurnId": .string(expectedTurnID),
+                "input": .array([
+                    .object([
+                        "type": .string("text"),
+                        "text": .string(text)
+                    ])
+                ])
+            ],
+            timeout: 45
+        )
+        return try response.decoded(as: TurnSteerResponse.self).turnID
+    }
+
     private func performHandshake(
         clientName: String,
         clientTitle: String,
@@ -584,4 +606,19 @@ private struct ThreadReadResponse: Decodable {
 
 private struct TurnStartResponse: Decodable {
     let turn: CodexTurn
+}
+
+private struct TurnSteerResponse: Decodable {
+    let turnID: String
+
+    enum CodingKeys: String, CodingKey {
+        case turnID = "turnId"
+        case turnIDSnake = "turn_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.turnID = try container.decodeIfPresent(String.self, forKey: .turnID)
+            ?? container.decode(String.self, forKey: .turnIDSnake)
+    }
 }

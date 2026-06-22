@@ -11,7 +11,6 @@ Add typed client wrappers in `CodexConnectionKit` for:
 - `thread/archive`
 - `thread/compact/start`
 - `thread/name/set`
-- `turn/steer`
 - `turn/interrupt`
 - `review/start`
 - `respond_to_server_request` equivalent (JSON-RPC response with request id + result)
@@ -46,7 +45,7 @@ Implement explicit live thread subscription support comparable to reference beha
 Current iOS flow is request-driven and lightweight. We still need a reducer-like state model to match Reference semantics:
 
 - processing/idle/notLoaded state per thread
-- active turn id tracking per thread
+- active turn id tracking per thread beyond the selected conversation
 - pending interrupt queue behavior
 - per-thread unread/activity timestamps
 - plan state lifecycle (set/update/clear on turn completion)

@@ -65,7 +65,10 @@ final class CodexMobileViewModel {
         self.sleep = sleep ?? { duration in
             try? await defaultClock.sleep(for: duration)
         }
-        self.conversation = conversation ?? CodexConversationViewModel()
+        self.conversation = conversation ?? CodexConversationViewModel(
+            client: resolvedClient,
+            uuid: uuid
+        )
     }
 
     var visibleThreads: [CodexThread] {
@@ -436,6 +439,33 @@ final class CodexMobileViewModel {
         }
     }
 
+    func sendNextQueuedMessageIfPossible() async {
+        await conversation.sendNextQueuedMessageIfPossible(
+            model: selectedModelRequestValue,
+            reasoningEffort: selectedReasoning,
+            refreshSelectedThread: { [weak self] in
+                await self?.refreshSelectedThread()
+            },
+            refreshThreads: { [weak self] in
+                await self?.refreshThreadsOnly()
+            }
+        )
+        if let message = conversation.statusMessage {
+            statusMessage = message
+        }
+    }
+
+    func steerQueuedMessage(_ message: QueuedComposerMessage) async {
+        await conversation.steerQueuedMessage(message)
+        if let message = conversation.statusMessage {
+            statusMessage = message
+        }
+    }
+
+    func deleteQueuedMessage(_ message: QueuedComposerMessage) {
+        conversation.deleteQueuedMessage(message)
+    }
+
     private func refreshConfiguration() async {
         guard phase.isConnected else {
             return
@@ -648,7 +678,11 @@ final class CodexMobileViewModel {
         case "item/completed":
             await refreshSelectedThread()
             await refreshThreadsOnly()
-        case "turn/completed", "thread/name/updated", "thread/tokenUsage/updated":
+        case "turn/completed":
+            await refreshSelectedThread()
+            await refreshThreadsOnly()
+            await sendNextQueuedMessageIfPossible()
+        case "thread/name/updated", "thread/tokenUsage/updated":
             await refreshSelectedThread()
             await refreshThreadsOnly()
         case "thread/started", "thread/archived", "thread/unarchived":
