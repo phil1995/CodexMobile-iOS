@@ -83,6 +83,8 @@ nonisolated struct CodexServerClient: Sendable {
     var listThreads: @Sendable (_ cwd: String?) async throws -> [CodexThread]
     var listProjects: @Sendable () async throws -> [CodexProject]
     var readThread: @Sendable (_ threadID: String) async throws -> CodexThread
+    var archiveThread: @Sendable (_ threadID: String) async throws -> Void
+    var deleteThread: @Sendable (_ threadID: String) async throws -> Void
     var resumeThread: @Sendable (_ threadID: String, _ cwd: String?, _ model: String?) async throws -> CodexSessionConfiguration
     var startThread: @Sendable (_ cwd: String?, _ model: String?, _ reasoningEffort: CodexReasoningEffort?) async throws -> CodexSessionConfiguration
     var startTurn: @Sendable (
@@ -132,6 +134,12 @@ extension CodexServerClient {
             },
             readThread: { threadID in
                 try await client.readThread(threadID: threadID)
+            },
+            archiveThread: { threadID in
+                try await client.archiveThread(threadID: threadID)
+            },
+            deleteThread: { threadID in
+                try await client.deleteThread(threadID: threadID)
             },
             resumeThread: { threadID, cwd, model in
                 try await client.resumeThread(threadID: threadID, cwd: cwd, model: model)

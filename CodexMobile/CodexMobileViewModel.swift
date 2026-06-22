@@ -416,6 +416,40 @@ final class CodexMobileViewModel {
         conversation.prepareExistingChat(thread)
     }
 
+    func archiveThread(_ thread: CodexThread) async {
+        guard phase.isConnected else {
+            statusMessage = "Connect to Codex before archiving chats."
+            return
+        }
+
+        do {
+            try await client.archiveThread(thread.id)
+            removeThreadFromOverview(thread)
+            await refreshThreadsOnly()
+            statusMessage = nil
+        } catch {
+            CodexLog.error("[viewmodel] Archive thread failed threadID=\(thread.id) error=\(CodexLog.describe(error))")
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func deleteThread(_ thread: CodexThread) async {
+        guard phase.isConnected else {
+            statusMessage = "Connect to Codex before deleting chats."
+            return
+        }
+
+        do {
+            try await client.deleteThread(thread.id)
+            removeThreadFromOverview(thread)
+            await refreshThreadsOnly()
+            statusMessage = nil
+        } catch {
+            CodexLog.error("[viewmodel] Delete thread failed threadID=\(thread.id) error=\(CodexLog.describe(error))")
+            statusMessage = error.localizedDescription
+        }
+    }
+
     func sendComposerMessage() async {
         await conversation.sendComposerMessage(
             model: selectedModelRequestValue,
@@ -545,6 +579,40 @@ final class CodexMobileViewModel {
             self.selectedThreadID = nil
             selectedThread = nil
             messages = []
+        }
+    }
+
+    private func removeThreadFromOverview(_ thread: CodexThread) {
+        threads.removeAll { $0.id == thread.id }
+        projects = makeProjects(from: threads)
+
+        if selectedThreadID == thread.id {
+            selectedThreadID = nil
+            selectedThread = nil
+            messages = []
+        }
+    }
+
+    private func makeProjects(from threads: [CodexThread]) -> [CodexProject] {
+        let grouped = Dictionary(grouping: threads) { $0.cwd }
+        return grouped.map { cwd, threads in
+            CodexProject(
+                cwd: cwd,
+                threadCount: threads.count,
+                updatedAt: threads.compactMap(\.updatedAt).max()
+            )
+        }
+        .sorted { lhs, rhs in
+            switch (lhs.updatedAt, rhs.updatedAt) {
+            case let (left?, right?):
+                return left > right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.cwd.localizedCaseInsensitiveCompare(rhs.cwd) == .orderedAscending
+            }
         }
     }
 

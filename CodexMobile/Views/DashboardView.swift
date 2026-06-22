@@ -5,7 +5,9 @@ import UIKit
 struct DashboardView: View {
     @Bindable var model: CodexMobileViewModel
     @State private var expandedProjectIDs = Set<String>()
+    @State private var foldedProjectIDs = Set<String>()
     @State private var isShowingSettings = false
+    @State private var threadPendingDelete: CodexThread?
     let showConversation: @MainActor () -> Void
 
     init(
@@ -33,6 +35,7 @@ struct DashboardView: View {
                     project: project,
                     threads: model.threads(for: project),
                     selectedThreadID: model.selectedThreadID,
+                    isFolded: foldedProjectIDs.contains(project.id),
                     isExpanded: expandedProjectIDs.contains(project.id)
                 ) {
                     Task { @MainActor in
@@ -46,11 +49,21 @@ struct DashboardView: View {
                         showConversation()
                         await model.selectThread(thread)
                     }
+                } archiveThread: { thread in
+                    Task { @MainActor in
+                        await model.archiveThread(thread)
+                    }
+                } requestDeleteThread: { thread in
+                    threadPendingDelete = thread
+                } toggleFold: {
+                    if foldedProjectIDs.contains(project.id) {
+                        foldedProjectIDs.remove(project.id)
+                    } else {
+                        foldedProjectIDs.insert(project.id)
+                    }
                 } showMore: {
                     expandedProjectIDs.insert(project.id)
                 }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
@@ -68,6 +81,31 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView()
+        }
+        .confirmationDialog(
+            "Delete Chat?",
+            isPresented: Binding(
+                get: { threadPendingDelete != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        threadPendingDelete = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let thread = threadPendingDelete {
+                Button("Delete Chat", role: .destructive) {
+                    Task { @MainActor in
+                        await model.deleteThread(thread)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let thread = threadPendingDelete {
+                Text("This removes \"\(thread.preview)\" from the overview.")
+            }
         }
     }
 }
@@ -276,18 +314,31 @@ private struct ProjectOverviewSection: View {
     let project: CodexProject
     let threads: [CodexThread]
     let selectedThreadID: String?
+    let isFolded: Bool
     let isExpanded: Bool
     let startNewChat: () -> Void
     let selectThread: (CodexThread) -> Void
+    let archiveThread: (CodexThread) -> Void
+    let requestDeleteThread: (CodexThread) -> Void
+    let toggleFold: () -> Void
     let showMore: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ProjectSectionHeader(project: project, startNewChat: startNewChat)
+        Section {
+            ProjectSectionHeader(
+                project: project,
+                isFolded: isFolded,
+                startNewChat: startNewChat,
+                toggleFold: toggleFold
+            )
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
 
-            VStack(alignment: .leading, spacing: 10) {
+            if !isFolded {
                 if threads.isEmpty {
                     EmptyProjectChatsRow()
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 } else {
                     ForEach(visibleThreads) { thread in
                         ThreadRow(
@@ -295,17 +346,23 @@ private struct ProjectOverviewSection: View {
                             isSelected: selectedThreadID == thread.id
                         ) {
                             selectThread(thread)
+                        } archive: {
+                            archiveThread(thread)
+                        } delete: {
+                            requestDeleteThread(thread)
                         }
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     }
 
                     if shouldShowMore {
                         ShowMoreButton(remainingCount: threads.count - collapsedThreadLimit, action: showMore)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 4)
     }
 
     private var visibleThreads: [CodexThread] {
@@ -319,24 +376,41 @@ private struct ProjectOverviewSection: View {
 
 private struct ProjectSectionHeader: View {
     let project: CodexProject
+    let isFolded: Bool
     let startNewChat: () -> Void
+    let toggleFold: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "folder")
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
+            Button(action: toggleFold) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: isFolded ? "chevron.right" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(ProjectPresentation.displayName(for: project.cwd))
-                    .font(.headline)
-                    .lineLimit(1)
+                    Image(systemName: "folder")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
 
-                Text(ProjectPresentation.parentPath(for: project.cwd))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ProjectPresentation.displayName(for: project.cwd))
+                            .font(.headline)
+                            .lineLimit(1)
+
+                        Text(ProjectPresentation.parentPath(for: project.cwd))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ProjectPresentation.displayName(for: project.cwd))
+            .accessibilityHint(isFolded ? Text("Shows chats") : Text("Hides chats"))
 
             Spacer(minLength: 8)
 
@@ -390,6 +464,8 @@ private struct ThreadRow: View {
     let thread: CodexThread
     let isSelected: Bool
     let action: () -> Void
+    let archive: () -> Void
+    let delete: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -407,10 +483,21 @@ private struct ThreadRow: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-
             }
             .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
+        .padding(.leading, 32)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive, action: delete) {
+                Label("Delete", systemImage: "trash")
+            }
+
+            Button(action: archive) {
+                Label("Archive", systemImage: "archivebox")
+            }
+            .tint(.blue)
+        }
     }
 }

@@ -284,6 +284,19 @@ public actor CodexClient {
         return try response.decoded(as: ThreadReadResponse.self).thread
     }
 
+    public func archiveThread(threadID: String) async throws {
+        _ = try await rpc(
+            method: "thread/archive",
+            params: [
+                "threadId": .string(threadID)
+            ]
+        )
+    }
+
+    public func deleteThread(threadID: String) async throws {
+        try await archiveThread(threadID: threadID)
+    }
+
     public func resumeThread(
         threadID: String,
         cwd: String?,
