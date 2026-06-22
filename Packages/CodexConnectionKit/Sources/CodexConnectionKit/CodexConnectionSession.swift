@@ -101,7 +101,7 @@ public actor CodexClient {
         connectionEventContinuation.finish()
     }
 
-    public func connect(to endpoint: CodexServerEndpoint) async throws {
+    public func connect(to endpoint: CodexServerEndpoint, handshakeTimeout: TimeInterval = 12) async throws {
         guard let url = endpoint.webSocketURL else {
             CodexLog.error("[connection] Invalid WebSocket endpoint endpoint=\(endpoint.logDescription)")
             throw ClientError.invalidEndpoint
@@ -131,7 +131,8 @@ public actor CodexClient {
                 clientName: "CodexMobile",
                 clientTitle: "Codex Mobile",
                 clientVersion: "0.1.0",
-                using: connection
+                using: connection,
+                timeout: handshakeTimeout
             )
             CodexLog.info("[connection] Handshake completed endpoint=\(endpoint.logDescription)")
             connectionEventContinuation.yield(.connected(endpoint))
@@ -356,7 +357,8 @@ public actor CodexClient {
         clientName: String,
         clientTitle: String,
         clientVersion: String,
-        using connection: NetworkConnection<WebSocket>
+        using connection: NetworkConnection<WebSocket>,
+        timeout: TimeInterval = 12
     ) async throws {
         CodexLog.info("[connection] Performing handshake connectionID=\(connection.id)")
         _ = try await rpc(
@@ -369,7 +371,7 @@ public actor CodexClient {
                 ),
                 capabilities: ClientCapabilities(experimentalApi: true)
             ),
-            timeout: 12
+            timeout: timeout
         )
         try await notify(method: "initialized", params: nil)
     }

@@ -97,7 +97,12 @@ public enum JSONValue: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexServerEndpoint: Identifiable, Hashable, Sendable {
+/// A Bonjour-resolved bridge endpoint.
+///
+/// `host` is expected to be the resolved hostname, usually a `.local` name, rather than a numeric IP.
+/// Persisting the hostname lets the next app launch try a direct connection while still allowing mDNS
+/// to resolve the Mac's current network address after DHCP or Wi-Fi changes.
+public struct CodexServerEndpoint: Codable, Identifiable, Hashable, Sendable {
     public var id: String { "\(host):\(port)" }
     public let name: String
     public let host: String
@@ -125,6 +130,7 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
     private var services: [NetService] = []
     private var endpoints: [CodexServerEndpoint] = []
     private var continuation: CheckedContinuation<[CodexServerEndpoint], Never>?
+    private var finishOnFirstResolvedEndpoint = false
 
     public override init() {
         super.init()
@@ -133,8 +139,28 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
 
     public func discover(timeout: TimeInterval = 4) async -> [CodexServerEndpoint] {
         CodexLog.info("[discovery] Starting Bonjour search for _codexmobile._tcp. timeout=\(timeout)s")
+        return await startDiscovery(timeout: timeout, finishOnFirstResolvedEndpoint: false)
+    }
+
+    /// Returns as soon as the first Bonjour service resolves.
+    ///
+    /// Auto-connect only needs one reachable bridge, so this avoids waiting for the full discovery
+    /// window used by manual scans that want the complete endpoint list.
+    public func discoverFirst(timeout: TimeInterval = 4) async -> CodexServerEndpoint? {
+        CodexLog.info("[discovery] Starting first endpoint Bonjour search for _codexmobile._tcp. timeout=\(timeout)s")
+        return await startDiscovery(timeout: timeout, finishOnFirstResolvedEndpoint: true).first
+    }
+
+    public func stop() {
+        completeDiscovery(reason: "Stopped")
+    }
+
+    private func startDiscovery(
+        timeout: TimeInterval,
+        finishOnFirstResolvedEndpoint: Bool
+    ) async -> [CodexServerEndpoint] {
         stop()
-        resetDiscoveryState()
+        resetDiscoveryState(finishOnFirstResolvedEndpoint: finishOnFirstResolvedEndpoint)
 
         return await withCheckedContinuation { continuation in
             setContinuation(continuation)
@@ -146,15 +172,6 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
                 self?.finish()
             }
         }
-    }
-
-    public func stop() {
-        browser.stop()
-        lock.lock()
-        services.forEach { $0.stop() }
-        services = []
-        continuation = nil
-        lock.unlock()
     }
 
     public nonisolated func netServiceBrowser(
@@ -181,12 +198,20 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
         let endpoint = CodexServerEndpoint(name: sender.name, host: host, port: sender.port)
 
         lock.lock()
-        defer { lock.unlock() }
-        guard !endpoints.contains(where: { $0.id == endpoint.id }) else {
+        let alreadyResolved = endpoints.contains { $0.id == endpoint.id }
+        if !alreadyResolved {
+            endpoints.append(endpoint)
+        }
+        let shouldFinish = finishOnFirstResolvedEndpoint && !alreadyResolved
+        lock.unlock()
+
+        guard !alreadyResolved else {
             return
         }
-        endpoints.append(endpoint)
         CodexLog.info("[discovery] Resolved service endpoint=\(endpoint.logDescription)")
+        if shouldFinish {
+            finish()
+        }
     }
 
     public nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
@@ -200,10 +225,11 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
         CodexLog.error("[discovery] Bonjour search failed error=\(errorDict)")
     }
 
-    private func resetDiscoveryState() {
+    private func resetDiscoveryState(finishOnFirstResolvedEndpoint: Bool) {
         lock.lock()
         services = []
         endpoints = []
+        self.finishOnFirstResolvedEndpoint = finishOnFirstResolvedEndpoint
         lock.unlock()
     }
 
@@ -214,18 +240,29 @@ public final class CodexServiceDiscovery: NSObject, NetServiceBrowserDelegate, N
     }
 
     private func finish() {
+        completeDiscovery(reason: "Finished")
+    }
+
+    private func completeDiscovery(reason: String) {
+        browser.stop()
+
         lock.lock()
         guard let continuation else {
+            services.forEach { $0.stop() }
+            services = []
+            finishOnFirstResolvedEndpoint = false
             lock.unlock()
             return
         }
 
         let resolvedEndpoints = endpoints.sorted { $0.name < $1.name }
         self.continuation = nil
+        services.forEach { $0.stop() }
+        services = []
+        finishOnFirstResolvedEndpoint = false
         lock.unlock()
 
-        browser.stop()
-        CodexLog.info("[discovery] Finished Bonjour search endpoints=\(resolvedEndpoints.count)")
+        CodexLog.info("[discovery] \(reason) Bonjour search endpoints=\(resolvedEndpoints.count)")
         continuation.resume(returning: resolvedEndpoints)
     }
 }

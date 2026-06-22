@@ -25,22 +25,48 @@ final class CodexMobileViewModel {
     var endpoints: [CodexServerEndpoint] = []
     var projects: [CodexProject] = []
     var threads: [CodexThread] = []
-    var conversation = CodexConversationViewModel()
+    var conversation: CodexConversationViewModel
     var models: [CodexModel] = []
     var selectedModelID: String?
     var selectedReasoning: CodexReasoningEffort = .medium
     var isRefreshing = false
     var statusMessage: String?
 
-    @ObservationIgnored @Dependency(\.codexServiceDiscovery) private var discovery
-    @ObservationIgnored @Dependency(\.codexServerClient) private var client
-    @ObservationIgnored @Dependency(\.continuousClock) private var clock
+    private static let discoveryTimeout: TimeInterval = 4
+    private static let cachedEndpointHandshakeTimeout: TimeInterval = 2
+    @ObservationIgnored private let discovery: CodexServiceDiscoveryClient
+    @ObservationIgnored private let endpointCache: CodexEndpointCacheClient
+    @ObservationIgnored private let client: CodexServerClient
+    @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     @ObservationIgnored private var notificationTask: Task<Void, Never>?
     @ObservationIgnored private var connectionEventTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var didBootstrap = false
     @ObservationIgnored private var shouldMaintainConnection = false
     @ObservationIgnored private var preferredEndpoint: CodexServerEndpoint?
+
+    init(
+        discovery: CodexServiceDiscoveryClient? = nil,
+        endpointCache: CodexEndpointCacheClient? = nil,
+        client: CodexServerClient? = nil,
+        conversation: CodexConversationViewModel? = nil,
+        sleep: (@Sendable (Duration) async -> Void)? = nil,
+        uuid: (@Sendable () -> UUID)? = nil
+    ) {
+        @Dependency(\.codexServiceDiscovery) var defaultDiscovery
+        @Dependency(\.codexEndpointCache) var defaultEndpointCache
+        @Dependency(\.codexServerClient) var defaultClient
+        @Dependency(\.continuousClock) var defaultClock
+
+        let resolvedClient = client ?? defaultClient
+        self.discovery = discovery ?? defaultDiscovery
+        self.endpointCache = endpointCache ?? defaultEndpointCache
+        self.client = resolvedClient
+        self.sleep = sleep ?? { duration in
+            try? await defaultClock.sleep(for: duration)
+        }
+        self.conversation = conversation ?? CodexConversationViewModel()
+    }
 
     var visibleThreads: [CodexThread] {
         guard let selectedProjectCWD else {
@@ -136,21 +162,58 @@ final class CodexMobileViewModel {
         await scanAndConnect()
     }
 
+    /// Connects to the bridge with a cold-launch fast path.
+    ///
+    /// A previously successful Bonjour hostname is tried with a short handshake timeout while
+    /// Bonjour resolves the first available service in the background. If the cached endpoint is
+    /// stale, discovery remains the source of truth and supplies the fallback endpoint.
     func scanAndConnect() async {
         CodexLog.info("[viewmodel] Scan and connect requested")
-        await scan()
-        guard let endpoint = endpoints.first else {
-            CodexLog.warning("[viewmodel] Scan completed without endpoints")
-            phase = .failed("No Codex bridge found")
+        startListeningForConnectionEvents()
+
+        let cachedEndpoint = endpointCache.load()
+        let firstDiscoveredEndpoint = Task<CodexServerEndpoint?, Never> { [discovery] in
+            guard !Task.isCancelled else {
+                return nil
+            }
+            return await discovery.discoverFirst(timeout: Self.discoveryTimeout)
+        }
+
+        if let cachedEndpoint {
+            CodexLog.info("[viewmodel] Trying cached endpoint fast path endpoint=\(cachedEndpoint.logDescription)")
+            let didConnect = await connectToEndpoint(
+                cachedEndpoint,
+                handshakeTimeout: Self.cachedEndpointHandshakeTimeout
+            )
+            if didConnect {
+                endpoints = [cachedEndpoint]
+                firstDiscoveredEndpoint.cancel()
+                discovery.stop()
+                CodexLog.info("[viewmodel] Connected using cached endpoint fast path")
+                return
+            }
+            CodexLog.info("[viewmodel] Cached endpoint unavailable; waiting for Bonjour fallback")
+        }
+
+        phase = .scanning
+        statusMessage = nil
+        guard let endpoint = await firstDiscoveredEndpoint.value else {
+            endpoints = []
+            CodexLog.warning("[viewmodel] First endpoint discovery completed without endpoints")
+            let message = "No Codex bridge found"
+            phase = .failed(message)
+            statusMessage = message
             return
         }
+
+        endpoints = [endpoint]
         await connect(to: endpoint)
     }
 
     func scan() async {
         CodexLog.info("[viewmodel] Scanning for Codex bridge")
         phase = .scanning
-        endpoints = await discovery.discover(timeout: 4)
+        endpoints = await discovery.discover(timeout: Self.discoveryTimeout)
         CodexLog.info("[viewmodel] Scan finished endpoints=\(endpoints.count)")
         if endpoints.isEmpty {
             phase = .failed("No Codex bridge found")
@@ -160,25 +223,35 @@ final class CodexMobileViewModel {
     }
 
     func connect(to endpoint: CodexServerEndpoint) async {
+        _ = await connectToEndpoint(endpoint, handshakeTimeout: nil)
+    }
+
+    @discardableResult
+    private func connectToEndpoint(
+        _ endpoint: CodexServerEndpoint,
+        handshakeTimeout: TimeInterval?
+    ) async -> Bool {
         startListeningForConnectionEvents()
         phase = .connecting
         statusMessage = nil
         CodexLog.info("[viewmodel] Connecting endpoint=\(endpoint.logDescription)")
 
         do {
-            try await client.connect(endpoint: endpoint)
+            try await client.connect(endpoint: endpoint, handshakeTimeout: handshakeTimeout)
             isRefreshing = true
             shouldMaintainConnection = true
-            preferredEndpoint = endpoint
+            rememberSuccessfulEndpoint(endpoint)
             phase = .connected(endpoint)
             CodexLog.info("[viewmodel] Connected endpoint=\(endpoint.logDescription)")
             startListeningForServerEvents()
             await refreshServerState()
+            return true
         } catch {
             CodexLog.error("[viewmodel] Connect failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
             phase = .failed(error.localizedDescription)
             statusMessage = error.localizedDescription
             scheduleReconnectIfNeeded()
+            return false
         }
     }
 
@@ -521,7 +594,7 @@ final class CodexMobileViewModel {
                   shouldMaintainConnection,
                   let endpoint = preferredEndpoint,
                   !phase.isConnected {
-                try? await clock.sleep(for: .seconds(2))
+                await sleep(.seconds(2))
                 guard !Task.isCancelled,
                       shouldMaintainConnection,
                       !phase.isConnected else {
@@ -547,7 +620,8 @@ final class CodexMobileViewModel {
         CodexLog.info("[viewmodel] Reconnecting endpoint=\(endpoint.logDescription)")
 
         do {
-            try await client.connect(endpoint: endpoint)
+            try await client.connect(endpoint: endpoint, handshakeTimeout: nil)
+            rememberSuccessfulEndpoint(endpoint)
             phase = .connected(endpoint)
             statusMessage = nil
             CodexLog.info("[viewmodel] Reconnected endpoint=\(endpoint.logDescription)")
@@ -559,6 +633,12 @@ final class CodexMobileViewModel {
             statusMessage = "Connection lost: \(error.localizedDescription). Reconnecting..."
             scheduleReconnectIfNeeded()
         }
+    }
+
+    private func rememberSuccessfulEndpoint(_ endpoint: CodexServerEndpoint) {
+        preferredEndpoint = endpoint
+        endpointCache.save(endpoint)
+        CodexLog.debug("[viewmodel] Remembered successful endpoint=\(endpoint.logDescription)")
     }
 
     private func handle(_ notification: CodexServerNotification) async {

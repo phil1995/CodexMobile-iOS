@@ -6,6 +6,7 @@ import Foundation
 @DependencyClient
 nonisolated struct CodexServiceDiscoveryClient: Sendable {
     var discover: @Sendable (_ timeout: TimeInterval) async -> [CodexServerEndpoint] = { _ in [] }
+    var discoverFirst: @Sendable (_ timeout: TimeInterval) async -> CodexServerEndpoint?
     var stop: @Sendable () -> Void
 }
 
@@ -16,8 +17,47 @@ extension CodexServiceDiscoveryClient {
             discover: { timeout in
                 await discovery.discover(timeout: timeout)
             },
+            discoverFirst: { timeout in
+                await discovery.discoverFirst(timeout: timeout)
+            },
             stop: {
                 discovery.stop()
+            }
+        )
+    }
+}
+
+/// Persists the last successful Bonjour-resolved hostname and port.
+///
+/// The cache is only a startup fast path: a direct connection attempt may fail if the Mac was renamed,
+/// the bridge port changed, or the service is unavailable. Discovery remains the fallback and refreshes
+/// this value after the next successful connection.
+@DependencyClient
+nonisolated struct CodexEndpointCacheClient: Sendable {
+    var load: @Sendable () -> CodexServerEndpoint?
+    var save: @Sendable (_ endpoint: CodexServerEndpoint) -> Void
+    var clear: @Sendable () -> Void
+}
+
+extension CodexEndpointCacheClient {
+    nonisolated static var live: Self {
+        let key = "CodexMobile.lastServerEndpoint.v1"
+
+        return Self(
+            load: {
+                guard let data = UserDefaults.standard.data(forKey: key) else {
+                    return nil
+                }
+                return try? JSONDecoder().decode(CodexServerEndpoint.self, from: data)
+            },
+            save: { endpoint in
+                guard let data = try? JSONEncoder().encode(endpoint) else {
+                    return
+                }
+                UserDefaults.standard.set(data, forKey: key)
+            },
+            clear: {
+                UserDefaults.standard.removeObject(forKey: key)
             }
         )
     }
@@ -35,7 +75,7 @@ nonisolated struct CodexServerClient: Sendable {
             continuation.finish()
         }
     }
-    var connect: @Sendable (_ endpoint: CodexServerEndpoint) async throws -> Void
+    var connect: @Sendable (_ endpoint: CodexServerEndpoint, _ handshakeTimeout: TimeInterval?) async throws -> Void
     var disconnect: @Sendable () async -> Void
     var listModels: @Sendable (_ includeHidden: Bool) async throws -> [CodexModel]
     var readConfig: @Sendable (_ cwd: String?) async throws -> CodexConfigSnapshot
@@ -64,8 +104,8 @@ extension CodexServerClient {
             connectionEvents: {
                 client.connectionEvents
             },
-            connect: { endpoint in
-                try await client.connect(to: endpoint)
+            connect: { endpoint, handshakeTimeout in
+                try await client.connect(to: endpoint, handshakeTimeout: handshakeTimeout ?? 12)
             },
             disconnect: {
                 await client.disconnect()
@@ -110,6 +150,9 @@ extension CodexServerClient {
 extension DependencyValues {
     @DependencyEntry(liveValue: CodexServiceDiscoveryClient.live)
     var codexServiceDiscovery: CodexServiceDiscoveryClient = CodexServiceDiscoveryClient()
+
+    @DependencyEntry(liveValue: CodexEndpointCacheClient.live)
+    var codexEndpointCache: CodexEndpointCacheClient = CodexEndpointCacheClient()
 
     @DependencyEntry(liveValue: CodexServerClient.live)
     var codexServerClient: CodexServerClient = CodexServerClient()
