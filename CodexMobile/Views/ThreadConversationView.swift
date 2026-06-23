@@ -113,7 +113,14 @@ private struct MessageList: View {
                 .padding(.top, 14)
                 .padding(.bottom, 112)
             }
+            .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .onAppear {
+                guard let id = messages.last?.id else {
+                    return
+                }
+                proxy.scrollTo(id, anchor: .bottom)
+            }
             .onChange(of: messages.last?.id) { _, id in
                 guard let id else {
                     return
