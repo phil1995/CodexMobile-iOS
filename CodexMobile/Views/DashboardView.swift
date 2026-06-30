@@ -34,6 +34,7 @@ struct DashboardView: View {
                 ProjectOverviewSection(
                     project: project,
                     threads: model.threads(for: project),
+                    processingThreadIDs: processingThreadIDs,
                     selectedThreadID: model.selectedThreadID,
                     isFolded: foldedProjectIDs.contains(project.id),
                     isExpanded: expandedProjectIDs.contains(project.id)
@@ -107,6 +108,19 @@ struct DashboardView: View {
                 Text("This removes \"\(thread.preview)\" from the overview.")
             }
         }
+    }
+
+    private var processingThreadIDs: Set<String> {
+        var ids = Set(model.threads.compactMap { thread in
+            thread.currentActiveTurnID == nil ? nil : thread.id
+        })
+
+        if model.conversation.activity.isActive,
+           let selectedThreadID = model.selectedThreadID {
+            ids.insert(selectedThreadID)
+        }
+
+        return ids
     }
 }
 
@@ -313,6 +327,7 @@ private struct ProjectOverviewSection: View {
 
     let project: CodexProject
     let threads: [CodexThread]
+    let processingThreadIDs: Set<String>
     let selectedThreadID: String?
     let isFolded: Bool
     let isExpanded: Bool
@@ -343,6 +358,7 @@ private struct ProjectOverviewSection: View {
                     ForEach(visibleThreads) { thread in
                         ThreadRow(
                             thread: thread,
+                            isProcessing: processingThreadIDs.contains(thread.id),
                             isSelected: selectedThreadID == thread.id
                         ) {
                             selectThread(thread)
@@ -462,6 +478,7 @@ private struct ShowMoreButton: View {
 
 private struct ThreadRow: View {
     let thread: CodexThread
+    let isProcessing: Bool
     let isSelected: Bool
     let action: () -> Void
     let archive: () -> Void
@@ -476,6 +493,12 @@ private struct ThreadRow: View {
                         .lineLimit(2)
 
                     Spacer()
+
+                    if isProcessing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .accessibilityLabel("Processing")
+                    }
 
                     if let updatedAt = thread.updatedAt {
                         Text(updatedAt, format: .dateTime.month().day())
@@ -527,7 +550,8 @@ private enum DashboardPreviewData {
                 id: "turn-steering",
                 preview: "Queue composer messages while a turn is still running",
                 cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
-                updatedAt: Date(timeIntervalSinceReferenceDate: 799_910_000)
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_910_000),
+                activeTurnID: "preview-active-turn"
             ),
             thread(
                 id: "api-schemas",
@@ -588,7 +612,8 @@ private enum DashboardPreviewData {
         id: String,
         preview: String,
         cwd: String,
-        updatedAt: Date
+        updatedAt: Date,
+        activeTurnID: String? = nil
     ) -> CodexThread {
         CodexThread(
             id: id,
@@ -596,6 +621,7 @@ private enum DashboardPreviewData {
             cwd: cwd,
             modelProvider: "openai",
             source: "preview",
+            activeTurnID: activeTurnID,
             createdAt: updatedAt.addingTimeInterval(-3_600),
             updatedAt: updatedAt,
             turns: []
