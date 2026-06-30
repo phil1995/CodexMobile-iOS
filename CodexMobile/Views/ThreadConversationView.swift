@@ -395,3 +395,233 @@ private struct ModelReasoningMenu: View {
         }
     }
 }
+
+@MainActor
+private enum ThreadConversationPreviewData {
+    static func loadedModel() -> CodexMobileViewModel {
+        model(
+            thread: previewThread(activeTurnID: nil),
+            messages: [
+                CodexMessage(
+                    id: "preview-user-1",
+                    role: .user,
+                    text: "ThreadConversationView should have proper previews"
+                ),
+                CodexMessage(
+                    id: "preview-reasoning-1",
+                    role: .reasoning,
+                    text: """
+                    I will add previews that exercise the navigation title, message list, composer, and active turn states while keeping the preview client inert.
+                    """,
+                    status: "completed"
+                ),
+                CodexMessage(
+                    id: "preview-assistant-1",
+                    role: .assistant,
+                    text: """
+                    Added a conversation preview with representative user, reasoning, assistant, and tool output bubbles. The toolbar title comes from the selected thread and the subtitle from the project path.
+                    """
+                ),
+                CodexMessage(
+                    id: "preview-tool-1",
+                    role: .tool,
+                    title: "Command",
+                    text: """
+                    rg -n "#Preview" CodexMobile/Views
+
+                    ```
+                    CodexMobile/Views/ThreadConversationView.swift:534:#Preview("Conversation")
+                    ```
+                    """,
+                    status: "completed"
+                )
+            ],
+            composerText: "Add a compact preview for queued messages too"
+        )
+    }
+
+    static func activeTurnModel() -> CodexMobileViewModel {
+        let model = model(
+            thread: previewThread(activeTurnID: "preview-active-turn"),
+            messages: [
+                CodexMessage(
+                    id: "preview-user-2",
+                    role: .user,
+                    text: "Can you make sure streaming states render correctly?"
+                ),
+                CodexMessage(
+                    id: "preview-reasoning-2",
+                    role: .reasoning,
+                    text: "Checking the active turn UI, queued composer actions, and bottom activity indicator.",
+                    status: "running"
+                ),
+                CodexMessage(
+                    id: "preview-tool-2",
+                    role: .tool,
+                    title: "Build",
+                    text: "Compiling changed SwiftUI previews",
+                    status: "running"
+                )
+            ],
+            composerText: "Queue this as the follow-up"
+        )
+        model.conversation.activeTurnID = "preview-active-turn"
+        model.conversation.queuedComposerMessages = [
+            QueuedComposerMessage(
+                id: "queued-preview-1",
+                text: "Also add an empty thread preview for the composer-only layout."
+            ),
+            QueuedComposerMessage(
+                id: "queued-preview-2",
+                text: "Check that the toolbar subtitle truncates cleanly on narrow devices."
+            )
+        ]
+        return model
+    }
+
+    static func newChatModel() -> CodexMobileViewModel {
+        let conversation = CodexConversationViewModel(client: .preview)
+        conversation.selectedProjectCWD = "/Users/john/Developer/ExampleApp/iOS/ExampleMobile"
+        conversation.composerText = "Start by summarizing the app architecture"
+
+        let model = CodexMobileViewModel(
+            discovery: .preview,
+            endpointCache: .preview,
+            client: .preview,
+            conversation: conversation
+        )
+        model.phase = .connected(previewEndpoint)
+        model.selectedReasoning = .medium
+        return model
+    }
+
+    private static func model(
+        thread: CodexThread,
+        messages: [CodexMessage],
+        composerText: String
+    ) -> CodexMobileViewModel {
+        let conversation = CodexConversationViewModel(client: .preview)
+        conversation.prepareExistingChat(thread)
+        conversation.messages = messages
+        conversation.composerText = composerText
+
+        let model = CodexMobileViewModel(
+            discovery: .preview,
+            endpointCache: .preview,
+            client: .preview,
+            conversation: conversation
+        )
+        model.phase = .connected(previewEndpoint)
+        model.threads = [thread]
+        model.projects = CodexProject.projects(from: [thread])
+        model.selectedReasoning = .medium
+        return model
+    }
+
+    private static func previewThread(activeTurnID: String?) -> CodexThread {
+        CodexThread(
+            id: "preview-thread",
+            preview: "Add previews to ThreadConversationView",
+            cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+            modelProvider: "openai",
+            source: "preview",
+            activeTurnID: activeTurnID,
+            createdAt: Date(timeIntervalSinceReferenceDate: 800_000_000),
+            updatedAt: Date(timeIntervalSinceReferenceDate: 800_003_600),
+            turns: []
+        )
+    }
+
+    private static var previewEndpoint: CodexServerEndpoint {
+        CodexServerEndpoint(
+            name: "John Doe's MacBook Pro",
+            host: "john-doe-macbook-pro.local",
+            port: 8765
+        )
+    }
+}
+
+private struct ThreadConversationPreviewContainer: View {
+    let model: CodexMobileViewModel
+
+    var body: some View {
+        NavigationStack {
+            ThreadConversationView(model: model, conversation: model.conversation)
+        }
+    }
+}
+
+private extension CodexServiceDiscoveryClient {
+    static var preview: Self {
+        var client = Self()
+        client.discover = { _ in [] }
+        client.discoverFirst = { _ in nil }
+        client.stop = {}
+        return client
+    }
+}
+
+private extension CodexEndpointCacheClient {
+    static var preview: Self {
+        var client = Self()
+        client.load = { nil }
+        client.save = { _ in }
+        client.clear = {}
+        return client
+    }
+}
+
+private extension CodexServerClient {
+    static var preview: Self {
+        var client = Self()
+        client.connect = { _, _ in }
+        client.disconnect = {}
+        client.listModels = { _ in [] }
+        client.readConfig = { _ in
+            CodexConfigSnapshot(
+                model: nil,
+                modelProvider: nil,
+                reasoningEffort: .medium
+            )
+        }
+        client.setDefaults = { _, _ in }
+        client.listThreads = { _ in [] }
+        client.listProjects = { [] }
+        client.readThread = { _ in
+            throw ThreadConversationPreviewError()
+        }
+        client.archiveThread = { _ in }
+        client.deleteThread = { _ in }
+        client.resumeThread = { _, _, _ in
+            throw ThreadConversationPreviewError()
+        }
+        client.startThread = { _, _, _ in
+            throw ThreadConversationPreviewError()
+        }
+        client.startTurn = { _, _, _, _, _ in
+            CodexTurn(id: "preview-turn", status: "completed", items: [])
+        }
+        client.steerTurn = { _, expectedTurnID, _ in expectedTurnID }
+        return client
+    }
+}
+
+private struct ThreadConversationPreviewError: Error {}
+
+#Preview("Conversation") {
+    ThreadConversationPreviewContainer(
+        model: ThreadConversationPreviewData.loadedModel()
+    )
+}
+
+#Preview("Conversation Active Turn") {
+    ThreadConversationPreviewContainer(
+        model: ThreadConversationPreviewData.activeTurnModel()
+    )
+}
+
+#Preview("New Chat") {
+    ThreadConversationPreviewContainer(
+        model: ThreadConversationPreviewData.newChatModel()
+    )
+}
