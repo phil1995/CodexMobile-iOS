@@ -3,13 +3,6 @@ import Dependencies
 import Foundation
 import Observation
 
-enum ConversationSendMode: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case queue
-    case steer
-
-    var id: Self { self }
-}
-
 struct QueuedComposerMessage: Identifiable, Equatable, Sendable {
     let id: String
     let text: String
@@ -21,10 +14,16 @@ final class CodexConversationViewModel {
     var selectedProjectCWD: String?
     var selectedThreadID: String?
     var selectedThread: CodexThread?
-    var messages: [CodexMessage] = []
+    var timelineState = CodexTimelineState()
+    var messages: [CodexMessage] {
+        get { timelineState.messages }
+        set { timelineState.messages = newValue }
+    }
     var composerText = ""
-    var composerSendMode: ConversationSendMode = .queue
-    var activeTurnID: String?
+    var activeTurnID: String? {
+        get { timelineState.activeTurnID }
+        set { timelineState.activeTurnID = newValue }
+    }
     var queuedComposerMessages: [QueuedComposerMessage] = []
     var isCreatingThread = false
     var isLoadingThread = false
@@ -33,6 +32,10 @@ final class CodexConversationViewModel {
 
     var isTurnActive: Bool {
         activeTurnID != nil
+    }
+
+    var activity: CodexThreadActivity {
+        timelineState.activity
     }
 
     @ObservationIgnored private let client: CodexServerClient
@@ -61,8 +64,7 @@ final class CodexConversationViewModel {
         selectedProjectCWD = cwd
         selectedThreadID = nil
         selectedThread = nil
-        messages = []
-        activeTurnID = nil
+        reduceTimeline(.cleared)
         queuedComposerMessages = []
         statusMessage = nil
     }
@@ -71,8 +73,7 @@ final class CodexConversationViewModel {
         selectedProjectCWD = thread.cwd
         selectedThreadID = thread.id
         selectedThread = thread
-        messages = CodexConversationTimeline.messages(from: thread)
-        activeTurnID = thread.currentActiveTurnID
+        reduceTimeline(.loadedThread(thread))
         queuedComposerMessages = []
         statusMessage = nil
     }
@@ -105,8 +106,7 @@ final class CodexConversationViewModel {
             )
             selectedThreadID = session.thread.id
             selectedThread = session.thread
-            messages = CodexConversationTimeline.messages(from: session.thread)
-            activeTurnID = session.thread.currentActiveTurnID
+            reduceTimeline(.loadedThread(session.thread))
             await refreshThreads()
         } catch {
             CodexLog.error("[conversation] Start thread failed cwd=\(selectedProjectCWD ?? "nil") error=\(CodexLog.describe(error))")
@@ -128,8 +128,7 @@ final class CodexConversationViewModel {
         do {
             let loaded = try await client.readThread(threadID)
             selectedThread = loaded
-            messages = CodexConversationTimeline.messages(from: loaded)
-            activeTurnID = loaded.currentActiveTurnID
+            reduceTimeline(.loadedThread(loaded))
         } catch {
             CodexLog.error("[conversation] Read thread failed threadID=\(threadID) error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
@@ -169,25 +168,14 @@ final class CodexConversationViewModel {
         }
 
         composerText = ""
-        if let activeTurnID {
-            switch composerSendMode {
-            case .queue:
-                queuedComposerMessages.append(
-                    QueuedComposerMessage(
-                        id: "queued-\(generateUUID().uuidString)",
-                        text: text
-                    )
+        if activeTurnID != nil {
+            queuedComposerMessages.append(
+                QueuedComposerMessage(
+                    id: "queued-\(generateUUID().uuidString)",
+                    text: text
                 )
-                return
-
-            case .steer:
-                _ = await steerText(
-                    text,
-                    threadID: threadID,
-                    expectedTurnID: activeTurnID
-                )
-                return
-            }
+            )
+            return
         }
 
         _ = await startTurnText(
@@ -262,8 +250,7 @@ final class CodexConversationViewModel {
         do {
             let thread = try await client.readThread(selectedThreadID)
             selectedThread = thread
-            messages = CodexConversationTimeline.messages(from: thread)
-            activeTurnID = thread.currentActiveTurnID
+            reduceTimeline(.loadedThread(thread))
         } catch {
             CodexLog.error("[conversation] Refresh selected thread failed threadID=\(selectedThreadID) error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
@@ -271,24 +258,7 @@ final class CodexConversationViewModel {
     }
 
     func handle(_ notification: CodexServerNotification) {
-        switch notification.method {
-        case "turn/started":
-            applyTurnStarted(notification.params)
-        case "turn/completed":
-            applyTurnCompleted(notification.params)
-        case "item/started":
-            applyStartedItem(notification.params)
-        case "item/agentMessage/delta":
-            applyAgentDelta(notification.params)
-        case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-            applyReasoningDelta(notification.params)
-        case "item/reasoning/summaryPartAdded":
-            applyReasoningPartStarted(notification.params)
-        case "item/completed":
-            markCompletedItem(notification.params)
-        default:
-            break
-        }
+        reduceTimeline(.serverNotification(notification, selectedThreadID: selectedThreadID))
     }
 
     private func startTurnText(
@@ -301,10 +271,9 @@ final class CodexConversationViewModel {
     ) async -> Bool {
         isSending = true
         statusMessage = nil
-        messages.append(
-            CodexMessage(
+        reduceTimeline(
+            .localUserMessage(
                 id: "local-\(generateUUID().uuidString)",
-                role: .user,
                 text: text
             )
         )
@@ -338,12 +307,10 @@ final class CodexConversationViewModel {
     ) async -> Bool {
         isSending = true
         statusMessage = nil
-        messages.append(
-            CodexMessage(
+        reduceTimeline(
+            .localSteerMessage(
                 id: "local-\(generateUUID().uuidString)",
-                role: .user,
-                text: text,
-                status: "steering"
+                text: text
             )
         )
 
@@ -363,191 +330,7 @@ final class CodexConversationViewModel {
         }
     }
 
-    private func applyTurnStarted(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let turnID = notificationTurnID(in: object) ?? object["turn"]?.objectValue?["id"]?.stringValue else {
-            return
-        }
-
-        activeTurnID = turnID
-    }
-
-    private func applyTurnCompleted(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object) else {
-            return
-        }
-
-        let completedTurnID = notificationTurnID(in: object)
-            ?? object["turn"]?.objectValue?["id"]?.stringValue
-        guard activeTurnID == nil || completedTurnID == nil || activeTurnID == completedTurnID else {
-            return
-        }
-
-        activeTurnID = nil
-    }
-
-    private func applyStartedItem(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let item = object["item"]?.objectValue,
-              item["type"]?.stringValue == "reasoning" else {
-            return
-        }
-
-        let itemID = item["id"]?.stringValue
-            ?? notificationItemID(in: object)
-            ?? streamingItemID(in: object)
-        let turnID = notificationTurnID(in: object) ?? itemID
-        let initialText = CodexConversationTimeline
-            .message(from: .object(item), turnID: turnID)?
-            .text ?? ""
-
-        upsertStreamingMessage(
-            id: itemID,
-            role: .reasoning,
-            title: "Thinking",
-            initialText: initialText
-        )
-    }
-
-    private func applyAgentDelta(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let delta = object["delta"]?.stringValue,
-              !delta.isEmpty else {
-            return
-        }
-
-        upsertStreamingMessage(
-            id: streamingItemID(in: object),
-            role: .assistant,
-            delta: delta
-        )
-    }
-
-    private func applyReasoningDelta(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let delta = object["delta"]?.stringValue,
-              !delta.isEmpty else {
-            return
-        }
-
-        upsertStreamingMessage(
-            id: streamingItemID(in: object),
-            role: .reasoning,
-            title: "Thinking",
-            delta: delta
-        )
-    }
-
-    private func applyReasoningPartStarted(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object) else {
-            return
-        }
-
-        let itemID = streamingItemID(in: object)
-        if let index = messages.lastIndex(where: { $0.id == itemID }) {
-            messages[index].role = .reasoning
-            messages[index].title = "Thinking"
-            messages[index].status = "running"
-            if !messages[index].text.isEmpty, !messages[index].text.hasSuffix("\n") {
-                messages[index].text += "\n"
-            }
-        } else {
-            messages.append(
-                CodexMessage(
-                    id: itemID,
-                    role: .reasoning,
-                    title: "Thinking",
-                    text: "",
-                    status: "running"
-                )
-            )
-        }
-    }
-
-    private func markCompletedItem(_ params: JSONValue?) {
-        guard let object = params?.objectValue,
-              isSelectedThread(object),
-              let item = object["item"]?.objectValue else {
-            return
-        }
-
-        let itemID = item["id"]?.stringValue ?? notificationItemID(in: object)
-        guard let itemID,
-              let index = messages.lastIndex(where: { $0.id == itemID }) else {
-            return
-        }
-
-        if let completed = CodexConversationTimeline.message(
-            from: .object(item),
-            turnID: notificationTurnID(in: object) ?? itemID
-        ) {
-            messages[index].role = completed.role
-            messages[index].title = completed.title
-            messages[index].text = completed.text
-        }
-
-        if item["type"]?.stringValue == "reasoning" {
-            messages[index].role = .reasoning
-            messages[index].title = "Thinking"
-        }
-        messages[index].status = "completed"
-    }
-
-    private func upsertStreamingMessage(
-        id: String,
-        role: CodexMessageRole,
-        title: String? = nil,
-        initialText: String = "",
-        delta: String? = nil
-    ) {
-        if let index = messages.lastIndex(where: { $0.id == id }) {
-            messages[index].role = role
-            messages[index].title = title
-            messages[index].status = "running"
-            if let delta {
-                messages[index].text += delta
-            } else if messages[index].text.isEmpty {
-                messages[index].text = initialText
-            }
-        } else {
-            messages.append(
-                CodexMessage(
-                    id: id,
-                    role: role,
-                    title: title,
-                    text: delta ?? initialText,
-                    status: "running"
-                )
-            )
-        }
-    }
-
-    private func isSelectedThread(_ object: [String: JSONValue]) -> Bool {
-        guard let selectedThreadID else {
-            return false
-        }
-
-        return object["threadId"]?.stringValue == selectedThreadID
-            || object["thread_id"]?.stringValue == selectedThreadID
-    }
-
-    private func streamingItemID(in object: [String: JSONValue]) -> String {
-        notificationItemID(in: object)
-            ?? notificationTurnID(in: object)
-            ?? "stream-\(selectedThreadID ?? generateUUID().uuidString)"
-    }
-
-    private func notificationItemID(in object: [String: JSONValue]) -> String? {
-        object["itemId"]?.stringValue ?? object["item_id"]?.stringValue
-    }
-
-    private func notificationTurnID(in object: [String: JSONValue]) -> String? {
-        object["turnId"]?.stringValue ?? object["turn_id"]?.stringValue
+    private func reduceTimeline(_ event: CodexTimelineEvent) {
+        CodexTimelineReducer.reduce(&timelineState, event: event)
     }
 }

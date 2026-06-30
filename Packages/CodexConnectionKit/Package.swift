@@ -33,6 +33,10 @@ let package = Package(
         .executableTarget(
             name: "CodexConnectionCLI",
             dependencies: ["CodexConnectionKit"]
+        ),
+        .testTarget(
+            name: "CodexConnectionKitTests",
+            dependencies: ["CodexConnectionKit"]
         )
     ]
 )

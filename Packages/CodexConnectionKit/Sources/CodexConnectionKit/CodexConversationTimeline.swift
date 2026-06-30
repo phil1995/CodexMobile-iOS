@@ -42,11 +42,382 @@ public struct CodexMessage: Identifiable, Equatable, Sendable {
     }
 }
 
+public enum CodexThreadActivity: Equatable, Sendable {
+    case idle
+    case thinking
+    case responding
+    case processing(String?)
+
+    public var isActive: Bool {
+        self != .idle
+    }
+
+    public var title: String {
+        switch self {
+        case .idle:
+            "Idle"
+        case .thinking:
+            "Thinking"
+        case .responding:
+            "Responding"
+        case .processing(let label):
+            label ?? "Processing"
+        }
+    }
+}
+
+public struct CodexTimelineState: Equatable, Sendable {
+    public var messages: [CodexMessage]
+    public var activeTurnID: String?
+
+    public init(messages: [CodexMessage] = [], activeTurnID: String? = nil) {
+        self.messages = messages
+        self.activeTurnID = activeTurnID
+    }
+
+    public var activity: CodexThreadActivity {
+        CodexConversationTimeline.activity(
+            activeTurnID: activeTurnID,
+            messages: messages
+        )
+    }
+}
+
+public enum CodexTimelineEvent: Equatable, Sendable {
+    case loadedThread(CodexThread)
+    case serverNotification(CodexServerNotification, selectedThreadID: String?)
+    case localUserMessage(id: String, text: String)
+    case localSteerMessage(id: String, text: String)
+    case cleared
+}
+
+public enum CodexTimelineReducer {
+    public static func reduce(
+        _ state: inout CodexTimelineState,
+        event: CodexTimelineEvent
+    ) {
+        switch event {
+        case .loadedThread(let thread):
+            state.messages = CodexConversationTimeline.messages(from: thread)
+            state.activeTurnID = thread.currentActiveTurnID
+
+        case .serverNotification(let notification, let selectedThreadID):
+            reduceServerNotification(
+                notification,
+                selectedThreadID: selectedThreadID,
+                state: &state
+            )
+
+        case .localUserMessage(let id, let text):
+            state.messages.append(
+                CodexMessage(
+                    id: id,
+                    role: .user,
+                    text: text
+                )
+            )
+
+        case .localSteerMessage(let id, let text):
+            state.messages.append(
+                CodexMessage(
+                    id: id,
+                    role: .user,
+                    text: text,
+                    status: "steering"
+                )
+            )
+
+        case .cleared:
+            state = CodexTimelineState()
+        }
+    }
+
+    public static func reducing(
+        _ state: CodexTimelineState,
+        event: CodexTimelineEvent
+    ) -> CodexTimelineState {
+        var state = state
+        reduce(&state, event: event)
+        return state
+    }
+
+    private static func reduceServerNotification(
+        _ notification: CodexServerNotification,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        switch notification.method {
+        case "turn/started":
+            applyTurnStarted(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "turn/completed":
+            applyTurnCompleted(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "item/started":
+            applyStartedItem(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "item/agentMessage/delta":
+            applyAgentDelta(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+            applyReasoningDelta(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "item/reasoning/summaryPartAdded":
+            applyReasoningPartStarted(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "item/completed":
+            markCompletedItem(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        default:
+            break
+        }
+    }
+
+    private static func applyTurnStarted(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID),
+              let turnID = notificationTurnID(in: object) ?? object["turn"]?.objectValue?["id"]?.stringValue else {
+            return
+        }
+
+        state.activeTurnID = turnID
+    }
+
+    private static func applyTurnCompleted(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID) else {
+            return
+        }
+
+        let completedTurnID = notificationTurnID(in: object)
+            ?? object["turn"]?.objectValue?["id"]?.stringValue
+        guard state.activeTurnID == nil || completedTurnID == nil || state.activeTurnID == completedTurnID else {
+            return
+        }
+
+        state.activeTurnID = nil
+    }
+
+    private static func applyStartedItem(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID),
+              let item = object["item"]?.objectValue,
+              item["type"]?.stringValue == "reasoning" else {
+            return
+        }
+
+        let itemID = item["id"]?.stringValue
+            ?? notificationItemID(in: object)
+            ?? streamingItemID(in: object, selectedThreadID: selectedThreadID)
+        let turnID = notificationTurnID(in: object) ?? itemID
+        let initialText = CodexConversationTimeline
+            .message(from: .object(item), turnID: turnID)?
+            .text ?? ""
+
+        upsertStreamingMessage(
+            id: itemID,
+            role: .reasoning,
+            title: "Thinking",
+            initialText: initialText,
+            state: &state
+        )
+    }
+
+    private static func applyAgentDelta(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID),
+              let delta = object["delta"]?.stringValue,
+              !delta.isEmpty else {
+            return
+        }
+
+        upsertStreamingMessage(
+            id: streamingItemID(in: object, selectedThreadID: selectedThreadID),
+            role: .assistant,
+            delta: delta,
+            state: &state
+        )
+    }
+
+    private static func applyReasoningDelta(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID),
+              let delta = object["delta"]?.stringValue,
+              !delta.isEmpty else {
+            return
+        }
+
+        upsertStreamingMessage(
+            id: streamingItemID(in: object, selectedThreadID: selectedThreadID),
+            role: .reasoning,
+            title: "Thinking",
+            delta: delta,
+            state: &state
+        )
+    }
+
+    private static func applyReasoningPartStarted(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID) else {
+            return
+        }
+
+        let itemID = streamingItemID(in: object, selectedThreadID: selectedThreadID)
+        if let index = state.messages.lastIndex(where: { $0.id == itemID }) {
+            state.messages[index].role = .reasoning
+            state.messages[index].title = "Thinking"
+            state.messages[index].status = "running"
+            if !state.messages[index].text.isEmpty, !state.messages[index].text.hasSuffix("\n") {
+                state.messages[index].text += "\n"
+            }
+        } else {
+            state.messages.append(
+                CodexMessage(
+                    id: itemID,
+                    role: .reasoning,
+                    title: "Thinking",
+                    text: "",
+                    status: "running"
+                )
+            )
+        }
+    }
+
+    private static func markCompletedItem(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        state: inout CodexTimelineState
+    ) {
+        guard let object = params?.objectValue,
+              isSelectedThread(object, selectedThreadID: selectedThreadID),
+              let item = object["item"]?.objectValue else {
+            return
+        }
+
+        let itemID = item["id"]?.stringValue ?? notificationItemID(in: object)
+        guard let itemID,
+              let index = state.messages.lastIndex(where: { $0.id == itemID }) else {
+            return
+        }
+
+        if let completed = CodexConversationTimeline.message(
+            from: .object(item),
+            turnID: notificationTurnID(in: object) ?? itemID
+        ) {
+            state.messages[index].role = completed.role
+            state.messages[index].title = completed.title
+            state.messages[index].text = completed.text
+        }
+
+        if item["type"]?.stringValue == "reasoning" {
+            state.messages[index].role = .reasoning
+            state.messages[index].title = "Thinking"
+        }
+        state.messages[index].status = "completed"
+    }
+
+    private static func upsertStreamingMessage(
+        id: String,
+        role: CodexMessageRole,
+        title: String? = nil,
+        initialText: String = "",
+        delta: String? = nil,
+        state: inout CodexTimelineState
+    ) {
+        if let index = state.messages.lastIndex(where: { $0.id == id }) {
+            state.messages[index].role = role
+            state.messages[index].title = title
+            state.messages[index].status = "running"
+            if let delta {
+                state.messages[index].text += delta
+            } else if state.messages[index].text.isEmpty {
+                state.messages[index].text = initialText
+            }
+        } else {
+            state.messages.append(
+                CodexMessage(
+                    id: id,
+                    role: role,
+                    title: title,
+                    text: delta ?? initialText,
+                    status: "running"
+                )
+            )
+        }
+    }
+
+    private static func isSelectedThread(
+        _ object: [String: JSONValue],
+        selectedThreadID: String?
+    ) -> Bool {
+        guard let selectedThreadID else {
+            return false
+        }
+
+        return object["threadId"]?.stringValue == selectedThreadID
+            || object["thread_id"]?.stringValue == selectedThreadID
+    }
+
+    private static func streamingItemID(
+        in object: [String: JSONValue],
+        selectedThreadID: String?
+    ) -> String {
+        notificationItemID(in: object)
+            ?? notificationTurnID(in: object)
+            ?? "stream-\(selectedThreadID ?? "unknown")"
+    }
+
+    private static func notificationItemID(in object: [String: JSONValue]) -> String? {
+        object["itemId"]?.stringValue ?? object["item_id"]?.stringValue
+    }
+
+    private static func notificationTurnID(in object: [String: JSONValue]) -> String? {
+        object["turnId"]?.stringValue ?? object["turn_id"]?.stringValue
+    }
+}
+
 public enum CodexConversationTimeline {
     public static func messages(from thread: CodexThread) -> [CodexMessage] {
         thread.turns.flatMap { turn in
             turn.items.compactMap { message(from: $0, turnID: turn.id) }
         }
+    }
+
+    public static func activity(
+        activeTurnID: String?,
+        messages: [CodexMessage]
+    ) -> CodexThreadActivity {
+        if let streamingMessage = messages.last(where: \.isStreaming) {
+            switch streamingMessage.role {
+            case .reasoning:
+                return .thinking
+            case .assistant:
+                return .responding
+            case .tool:
+                return .processing(streamingMessage.title)
+            case .user, .system:
+                return .processing(nil)
+            }
+        }
+
+        return activeTurnID == nil ? .idle : .processing(nil)
     }
 
     public static func message(from item: JSONValue, turnID: String) -> CodexMessage? {

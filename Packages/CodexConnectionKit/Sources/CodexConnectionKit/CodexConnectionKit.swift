@@ -433,12 +433,24 @@ public struct CodexThread: Codable, Equatable, Identifiable, Sendable {
             return Date(timeIntervalSince1970: value)
         }
         if let value = try? container.decodeIfPresent(String.self, forKey: primary) {
-            return ISO8601DateFormatter().date(from: value)
+            return parseDate(value)
         }
         if let value = try? container.decodeIfPresent(String.self, forKey: fallback) {
-            return ISO8601DateFormatter().date(from: value)
+            return parseDate(value)
         }
         return nil
+    }
+
+    private static func parseDate(_ value: String) -> Date? {
+        let iso8601DateFormatter = ISO8601DateFormatter()
+        iso8601DateFormatter.formatOptions = [.withInternetDateTime]
+        if let date = iso8601DateFormatter.date(from: value) {
+            return date
+        }
+
+        let fractionalISO8601DateFormatter = ISO8601DateFormatter()
+        fractionalISO8601DateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractionalISO8601DateFormatter.date(from: value)
     }
 
     private static func normalizedID(_ value: String?) -> String? {
@@ -512,11 +524,39 @@ public struct CodexProject: Identifiable, Equatable, Sendable {
         self.threadCount = threadCount
         self.updatedAt = updatedAt
     }
+
+    public static func projects(from threads: [CodexThread]) -> [CodexProject] {
+        let grouped = Dictionary(grouping: threads) { $0.cwd }
+        return grouped.map { cwd, threads in
+            CodexProject(
+                cwd: cwd,
+                threadCount: threads.count,
+                updatedAt: threads.compactMap(\.updatedAt).max()
+            )
+        }
+        .sorted { lhs, rhs in
+            switch (lhs.updatedAt, rhs.updatedAt) {
+            case let (left?, right?):
+                return left > right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.cwd.localizedCaseInsensitiveCompare(rhs.cwd) == .orderedAscending
+            }
+        }
+    }
 }
 
 public struct CodexServerNotification: Equatable, Sendable {
     public let method: String
     public let params: JSONValue?
+
+    public init(method: String, params: JSONValue?) {
+        self.method = method
+        self.params = params
+    }
 }
 
 extension JSONDecoder {
