@@ -489,8 +489,17 @@ private struct ThreadRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(thread.preview)
-                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                        .font(.callout)
                         .lineLimit(2)
+                        .overlay(alignment: .leading) {
+                            if isSelected {
+                                Circle()
+                                    .fill(.blue)
+                                    .frame(width: 8.5, height: 8.5)
+                                    .offset(x: -20.25)
+                                    .accessibilityHidden(true)
+                            }
+                        }
 
                     Spacer()
 
@@ -608,6 +617,22 @@ private enum DashboardPreviewData {
         return model
     }
 
+    static func previewThread(
+        id: String,
+        preview: String,
+        cwd: String,
+        updatedAt: Date,
+        activeTurnID: String? = nil
+    ) -> CodexThread {
+        thread(
+            id: id,
+            preview: preview,
+            cwd: cwd,
+            updatedAt: updatedAt,
+            activeTurnID: activeTurnID
+        )
+    }
+
     private static func thread(
         id: String,
         preview: String,
@@ -714,4 +739,33 @@ private struct DashboardPreviewError: Error {}
     NavigationStack {
         DashboardView(model: DashboardPreviewData.loadingModel())
     }
+}
+
+#Preview("Thread Rows") {
+    VStack(alignment: .leading, spacing: 12) {
+        ThreadRow(
+            thread: DashboardPreviewData.previewThread(
+                id: "selected-row",
+                preview: "Selected row keeps the title aligned while showing a leading blue marker",
+                cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+                updatedAt: Date.now.addingTimeInterval(-40 * 60)
+            ),
+            isProcessing: false,
+            isSelected: true
+        ) {} archive: {} delete: {}
+
+        ThreadRow(
+            thread: DashboardPreviewData.previewThread(
+                id: "plain-row",
+                preview: "Plain row has the same title alignment and no leading marker",
+                cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+                updatedAt: Date.now.addingTimeInterval(-2 * 24 * 60 * 60)
+            ),
+            isProcessing: true,
+            isSelected: false
+        ) {} archive: {} delete: {}
+    }
+    .padding(24)
+    .frame(width: 390)
+    .background(Color(.systemGroupedBackground))
 }
