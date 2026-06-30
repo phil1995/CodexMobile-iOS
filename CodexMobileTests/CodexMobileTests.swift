@@ -71,6 +71,18 @@ private actor ThreadMutationRecorder {
     }
 }
 
+private actor ThreadReadRecorder {
+    private var threadIDs: [String] = []
+
+    func record(_ threadID: String) {
+        threadIDs.append(threadID)
+    }
+
+    func recordedThreadIDs() -> [String] {
+        threadIDs
+    }
+}
+
 private actor ConnectionRecorder {
     private var attempts: [CapturedConnectionAttempt] = []
 
@@ -189,6 +201,71 @@ final class CodexMobileTests: XCTestCase {
         XCTAssertFalse(message.isCollapsedByDefault)
     }
 
+    func testActiveTurnWithoutStreamingMessageShowsProcessingActivity() {
+        let activity = CodexConversationTimeline.activity(
+            activeTurnID: "turn-active",
+            messages: []
+        )
+
+        XCTAssertEqual(activity, .processing(nil))
+        XCTAssertEqual(activity.title, "Processing")
+        XCTAssertTrue(activity.isActive)
+    }
+
+    func testStreamingReasoningShowsThinkingActivity() {
+        let activity = CodexConversationTimeline.activity(
+            activeTurnID: "turn-active",
+            messages: [
+                CodexMessage(
+                    id: "reasoning-1",
+                    role: .reasoning,
+                    title: "Thinking",
+                    text: "Checking the current state.",
+                    status: "running"
+                )
+            ]
+        )
+
+        XCTAssertEqual(activity, .thinking)
+        XCTAssertEqual(activity.title, "Thinking")
+    }
+
+    func testStreamingReasoningShowsThinkingActivityWithoutActiveTurnID() {
+        let activity = CodexConversationTimeline.activity(
+            activeTurnID: nil,
+            messages: [
+                CodexMessage(
+                    id: "reasoning-1",
+                    role: .reasoning,
+                    title: "Thinking",
+                    text: "",
+                    status: "running"
+                )
+            ]
+        )
+
+        XCTAssertEqual(activity, .thinking)
+        XCTAssertTrue(activity.isActive)
+    }
+
+    func testCompletedActiveTurnIsIdle() {
+        let activity = CodexConversationTimeline.activity(
+            activeTurnID: nil,
+            messages: [
+                CodexMessage(
+                    id: "reasoning-1",
+                    role: .reasoning,
+                    title: "Thinking",
+                    text: "Checked the current state.",
+                    status: "completed"
+                )
+            ]
+        )
+
+        XCTAssertEqual(activity, .idle)
+        XCTAssertFalse(activity.isActive)
+    }
+
     func testScanUsesInjectedServiceDiscovery() async {
         let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
         var discovery = CodexServiceDiscoveryClient()
@@ -297,6 +374,225 @@ final class CodexMobileTests: XCTestCase {
         XCTAssertEqual(model.phase, .connected(endpoint))
     }
 
+    func testForegroundWhileConnectedRefreshesSelectedThreadAuthoritatively() async {
+        let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
+        let selectedThread = makeThread(
+            id: "thread-selected",
+            cwd: "/tmp/project",
+            turns: [
+                CodexTurn(
+                    id: "turn-completed",
+                    status: "completed",
+                    items: [
+                        .object([
+                            "id": .string("agent-1"),
+                            "type": .string("agentMessage"),
+                            "text": .string("Finished while suspended.")
+                        ])
+                    ]
+                )
+            ]
+        )
+        let readRecorder = ThreadReadRecorder()
+        var client = successfulClient(recording: ConnectionRecorder())
+        client.listThreads = { _ in [selectedThread] }
+        client.readThread = { threadID in
+            await readRecorder.record(threadID)
+            return selectedThread
+        }
+        let model = CodexMobileViewModel(
+            endpointCache: EndpointCacheBox().client(),
+            client: client,
+            sleep: { _ in }
+        )
+
+        await model.connect(to: endpoint)
+        model.selectedThreadID = selectedThread.id
+        model.conversation.activeTurnID = "turn-running"
+        model.messages = [
+            CodexMessage(
+                id: "agent-1",
+                role: .assistant,
+                text: "Finished wh",
+                status: "running"
+            )
+        ]
+        model.composerText = "draft that should stay"
+
+        await model.reconnectIfNeededAfterForeground()
+
+        XCTAssertEqual(await readRecorder.recordedThreadIDs(), [selectedThread.id])
+        XCTAssertNil(model.conversation.activeTurnID)
+        XCTAssertEqual(model.composerText, "draft that should stay")
+        XCTAssertEqual(
+            model.messages,
+            [
+                CodexMessage(
+                    id: "agent-1",
+                    role: .assistant,
+                    text: "Finished while suspended."
+                )
+            ]
+        )
+    }
+
+    func testSuccessfulReconnectRefreshesSelectedThread() async {
+        let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
+        let thread = makeThread(id: "thread-selected", cwd: "/tmp/project")
+        let readRecorder = ThreadReadRecorder()
+        var client = successfulClient(recording: ConnectionRecorder())
+        client.listThreads = { _ in [thread] }
+        client.readThread = { threadID in
+            await readRecorder.record(threadID)
+            return thread
+        }
+        let model = CodexMobileViewModel(
+            endpointCache: EndpointCacheBox().client(),
+            client: client,
+            sleep: { _ in }
+        )
+
+        await model.connect(to: endpoint)
+        model.selectedThreadID = thread.id
+        model.phase = .failed("Connection lost")
+
+        await model.reconnectIfNeededAfterForeground()
+
+        XCTAssertEqual(await readRecorder.recordedThreadIDs(), [thread.id])
+        XCTAssertEqual(model.selectedThread, thread)
+    }
+
+    func testForegroundRecoveryFlushesQueuedMessageAfterActiveTurnClears() async {
+        let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
+        let completedThread = makeThread(id: "thread-selected", cwd: "/tmp/project")
+        let turnRecorder = TurnRequestRecorder()
+        var client = successfulClient(recording: ConnectionRecorder())
+        client.listThreads = { _ in [completedThread] }
+        client.readThread = { _ in completedThread }
+        client.startTurn = { threadID, text, cwd, model, reasoningEffort in
+            await turnRecorder.record(
+                CapturedTurnRequest(
+                    threadID: threadID,
+                    text: text,
+                    cwd: cwd,
+                    model: model,
+                    reasoningEffort: reasoningEffort
+                )
+            )
+            return CodexTurn(id: "turn-follow-up", status: "running", items: [])
+        }
+        let model = CodexMobileViewModel(
+            endpointCache: EndpointCacheBox().client(),
+            client: client,
+            sleep: { _ in }
+        )
+
+        await model.connect(to: endpoint)
+        model.selectedThreadID = completedThread.id
+        model.selectedProjectCWD = completedThread.cwd
+        model.conversation.activeTurnID = "turn-running"
+        model.conversation.queuedComposerMessages = [
+            QueuedComposerMessage(id: "queued-1", text: "Follow up")
+        ]
+
+        await model.reconnectIfNeededAfterForeground()
+
+        XCTAssertEqual(
+            await turnRecorder.recordedRequest(),
+            CapturedTurnRequest(
+                threadID: completedThread.id,
+                text: "Follow up",
+                cwd: completedThread.cwd,
+                model: nil,
+                reasoningEffort: .medium
+            )
+        )
+        XCTAssertTrue(model.conversation.queuedComposerMessages.isEmpty)
+    }
+
+    func testForegroundRecoveryUsesBackgroundedRunningThreadEvenAfterSelectionChanges() async {
+        let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
+        let backgroundedThread = makeThread(id: "thread-backgrounded", cwd: "/tmp/project")
+        let selectedThread = makeThread(id: "thread-selected", cwd: "/tmp/project")
+        let readRecorder = ThreadReadRecorder()
+        var client = successfulClient(recording: ConnectionRecorder())
+        client.listThreads = { _ in [backgroundedThread, selectedThread] }
+        client.readThread = { threadID in
+            await readRecorder.record(threadID)
+            return threadID == backgroundedThread.id ? backgroundedThread : selectedThread
+        }
+        let model = CodexMobileViewModel(
+            endpointCache: EndpointCacheBox().client(),
+            client: client,
+            sleep: { _ in }
+        )
+
+        await model.connect(to: endpoint)
+        model.threads = [backgroundedThread, selectedThread]
+        model.selectedThreadID = backgroundedThread.id
+        model.conversation.activeTurnID = "turn-running"
+        model.recordPossibleLifecycleInterruption()
+        model.selectedThreadID = selectedThread.id
+        model.conversation.activeTurnID = nil
+
+        await model.reconnectIfNeededAfterForeground()
+
+        XCTAssertEqual(await readRecorder.recordedThreadIDs(), [backgroundedThread.id])
+        XCTAssertEqual(model.selectedThreadID, selectedThread.id)
+    }
+
+    func testRefreshDerivesProjectsFromFetchedThreads() async {
+        let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
+        let thread = makeThread(id: "thread-latest", cwd: "/tmp/project")
+        var client = CodexServerClient()
+        client.listThreads = { _ in [thread] }
+        client.listProjects = { throw TestError() }
+        client.listModels = { _ in [] }
+        client.readConfig = { _ in
+            CodexConfigSnapshot(model: nil, modelProvider: nil, reasoningEffort: nil)
+        }
+        let model = CodexMobileViewModel(client: client)
+
+        model.phase = CodexMobileViewModel.ConnectionPhase.connected(endpoint)
+
+        await model.refreshServerState()
+
+        XCTAssertEqual(model.threads, [thread])
+        XCTAssertEqual(
+            model.projects,
+            [
+                CodexProject(
+                    cwd: thread.cwd,
+                    threadCount: 1,
+                    updatedAt: thread.updatedAt
+                )
+            ]
+        )
+        XCTAssertNil(model.statusMessage)
+    }
+
+    func testThreadDecodesFractionalISO8601Dates() throws {
+        let data = Data(
+            """
+            {
+              "id": "thread-fractional-date",
+              "preview": "A useful chat",
+              "cwd": "/tmp/project",
+              "modelProvider": "openai",
+              "source": "vscode",
+              "created_at": "2026-06-27T08:15:30.125Z",
+              "updated_at": "2026-06-27T09:45:12.500Z",
+              "turns": []
+            }
+            """.utf8
+        )
+
+        let thread = try JSONDecoder().decode(CodexThread.self, from: data)
+
+        XCTAssertEqual(thread.createdAt?.timeIntervalSince1970, 1_782_548_130.125, accuracy: 0.001)
+        XCTAssertEqual(thread.updatedAt?.timeIntervalSince1970, 1_782_553_512.5, accuracy: 0.001)
+    }
+
     func testSendComposerMessageUsesInjectedClientAndUUID() async {
         let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
         let fixedUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
@@ -350,7 +646,7 @@ final class CodexMobileTests: XCTestCase {
         XCTAssertFalse(model.isSending)
     }
 
-    func testSendComposerMessageQueuesDuringActiveTurnWhenQueueModeSelected() async {
+    func testSendComposerMessageQueuesDuringActiveTurn() async {
         let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
         let fixedUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
         let recorder = TurnRequestRecorder()
@@ -372,7 +668,6 @@ final class CodexMobileTests: XCTestCase {
         model.phase = CodexMobileViewModel.ConnectionPhase.connected(endpoint)
         model.selectedThreadID = "thread-1"
         model.conversation.activeTurnID = "turn-active"
-        model.conversation.composerSendMode = .queue
         model.composerText = "  Follow up  "
 
         await model.sendComposerMessage()
@@ -393,7 +688,7 @@ final class CodexMobileTests: XCTestCase {
         XCTAssertFalse(model.isSending)
     }
 
-    func testSendComposerMessageSteersDuringActiveTurnWhenSteerModeSelected() async {
+    func testSteerQueuedMessageSendsQueuedFollowUp() async {
         let endpoint = CodexServerEndpoint(name: "Desktop", host: "desktop.local", port: 8765)
         let fixedUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
         let recorder = SteerRequestRecorder()
@@ -413,10 +708,13 @@ final class CodexMobileTests: XCTestCase {
         model.phase = CodexMobileViewModel.ConnectionPhase.connected(endpoint)
         model.selectedThreadID = "thread-1"
         model.conversation.activeTurnID = "turn-active"
-        model.conversation.composerSendMode = .steer
-        model.composerText = "  Adjust course  "
+        let queuedMessage = QueuedComposerMessage(
+            id: "queued-adjust",
+            text: "Adjust course"
+        )
+        model.conversation.queuedComposerMessages = [queuedMessage]
 
-        await model.sendComposerMessage()
+        await model.steerQueuedMessage(queuedMessage)
 
         let recordedRequest = await recorder.recordedRequest()
         XCTAssertEqual(
@@ -427,7 +725,6 @@ final class CodexMobileTests: XCTestCase {
                 text: "Adjust course"
             )
         )
-        XCTAssertEqual(model.composerText, "")
         XCTAssertEqual(model.conversation.activeTurnID, "turn-active")
         XCTAssertEqual(model.conversation.queuedComposerMessages, [])
         XCTAssertEqual(
@@ -528,16 +825,22 @@ final class CodexMobileTests: XCTestCase {
         return client
     }
 
-    private func makeThread(id: String, cwd: String) -> CodexThread {
+    private func makeThread(
+        id: String,
+        cwd: String,
+        activeTurnID: String? = nil,
+        turns: [CodexTurn] = []
+    ) -> CodexThread {
         CodexThread(
             id: id,
             preview: "A useful chat",
             cwd: cwd,
             modelProvider: "openai",
             source: "test",
+            activeTurnID: activeTurnID,
             createdAt: Date(timeIntervalSince1970: 1),
             updatedAt: Date(timeIntervalSince1970: 2),
-            turns: []
+            turns: turns
         )
     }
 }

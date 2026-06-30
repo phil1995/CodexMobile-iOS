@@ -10,7 +10,10 @@ struct ThreadConversationView: View {
             Color(.systemGroupedBackground)
                 .ignoresSafeArea()
 
-            MessageList(messages: conversation.messages)
+            MessageList(
+                messages: conversation.messages,
+                activity: conversation.activity
+            )
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -99,6 +102,9 @@ private struct ReconnectingToast: View {
 
 private struct MessageList: View {
     let messages: [CodexMessage]
+    let activity: CodexThreadActivity
+
+    private let activityIndicatorID = "thread-activity-indicator"
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -107,6 +113,12 @@ private struct MessageList: View {
                     ForEach(messages) { message in
                         MessageBubble(message: message)
                             .id(message.id)
+                    }
+
+                    if activity.isActive {
+                        ThreadActivityIndicator(activity: activity)
+                            .id(activityIndicatorID)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .padding(.horizontal)
@@ -125,10 +137,48 @@ private struct MessageList: View {
                 guard let id else {
                     return
                 }
-                withAnimation(.snappy(duration: 0.25)) {
-                    proxy.scrollTo(id, anchor: .bottom)
-                }
+                scroll(proxy, to: id)
             }
+            .onChange(of: activity) { _, activity in
+                guard activity.isActive else {
+                    return
+                }
+                scroll(proxy, to: activityIndicatorID)
+            }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, to id: String) {
+        withAnimation(.snappy(duration: 0.25)) {
+            proxy.scrollTo(id, anchor: .bottom)
+        }
+    }
+}
+
+private struct ThreadActivityIndicator: View {
+    let activity: CodexThreadActivity
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 48)
+
+            HStack(spacing: 9) {
+                ProgressView()
+                    .controlSize(.mini)
+
+                Text(activity.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+            .glassEffect(.regular, in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(activity.title)
+
+            Spacer(minLength: 48)
         }
     }
 }
@@ -141,10 +191,6 @@ private struct ComposerBar: View {
     var body: some View {
         GlassPanel {
             VStack(spacing: 10) {
-                if conversation.isTurnActive {
-                    ComposerSendModePicker(selection: $conversation.composerSendMode)
-                }
-
                 if !conversation.queuedComposerMessages.isEmpty {
                     QueuedComposerMessagesView(
                         messages: conversation.queuedComposerMessages,
@@ -195,12 +241,7 @@ private struct ComposerBar: View {
             return "arrow.up"
         }
 
-        switch conversation.composerSendMode {
-        case .queue:
-            return "text.badge.plus"
-        case .steer:
-            return "arrow.turn.down.right"
-        }
+        return "text.badge.plus"
     }
 
     private var sendButtonIsDisabled: Bool {
@@ -216,27 +257,7 @@ private struct ComposerBar: View {
             return "Send message"
         }
 
-        switch conversation.composerSendMode {
-        case .queue:
-            return "Queue message"
-        case .steer:
-            return "Steer active turn"
-        }
-    }
-}
-
-private struct ComposerSendModePicker: View {
-    @Binding var selection: ConversationSendMode
-
-    var body: some View {
-        Picker("Send mode", selection: $selection) {
-            Text("Queue")
-                .tag(ConversationSendMode.queue)
-            Text("Steer")
-                .tag(ConversationSendMode.steer)
-        }
-        .pickerStyle(.segmented)
-        .controlSize(.small)
+        return "Queue message"
     }
 }
 

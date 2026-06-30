@@ -250,27 +250,7 @@ public actor CodexClient {
     }
 
     public func listProjects() async throws -> [CodexProject] {
-        let threads = try await listThreads()
-        let grouped = Dictionary(grouping: threads) { $0.cwd }
-        return grouped.map { cwd, threads in
-            CodexProject(
-                cwd: cwd,
-                threadCount: threads.count,
-                updatedAt: threads.compactMap(\.updatedAt).max()
-            )
-        }
-        .sorted { lhs, rhs in
-            switch (lhs.updatedAt, rhs.updatedAt) {
-            case let (left?, right?):
-                return left > right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            case (nil, nil):
-                return lhs.cwd.localizedCaseInsensitiveCompare(rhs.cwd) == .orderedAscending
-            }
-        }
+        CodexProject.projects(from: try await listThreads())
     }
 
     public func readThread(threadID: String) async throws -> CodexThread {

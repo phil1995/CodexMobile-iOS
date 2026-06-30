@@ -501,3 +501,191 @@ private struct ThreadRow: View {
         }
     }
 }
+
+@MainActor
+private enum DashboardPreviewData {
+    static func populatedModel() -> CodexMobileViewModel {
+        let endpoint = CodexServerEndpoint(
+            name: "John Doe's MacBook Pro",
+            host: "john-doe-macbook-pro.local",
+            port: 8765
+        )
+        let threads = [
+            thread(
+                id: "ios-dashboard",
+                preview: "Add previews to the dashboard and cover empty/loading states",
+                cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+                updatedAt: Date(timeIntervalSinceReferenceDate: 800_000_000)
+            ),
+            thread(
+                id: "connection-fast-path",
+                preview: "Cache the bridge endpoint for faster app launch reconnects",
+                cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_996_400)
+            ),
+            thread(
+                id: "turn-steering",
+                preview: "Queue composer messages while a turn is still running",
+                cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_910_000)
+            ),
+            thread(
+                id: "api-schemas",
+                preview: "Compare generated schemas with the current RPC payloads",
+                cwd: "/Users/john/Developer/ExampleApp/iOS/ExampleMobile",
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_820_000)
+            ),
+            thread(
+                id: "desktop-bridge",
+                preview: "Investigate reconnect behavior after the Mac wakes from sleep",
+                cwd: "/Users/john/Projects/SampleBridge/macOS/DesktopBridge",
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_730_000)
+            ),
+            thread(
+                id: "menu-bar",
+                preview: "Polish the status menu controls for the bridge helper",
+                cwd: "/Users/john/Projects/SampleBridge/macOS/DesktopBridge",
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_640_000)
+            )
+        ]
+        let projects = CodexProject.projects(from: threads)
+        let model = CodexMobileViewModel(
+            discovery: .preview,
+            endpointCache: .preview,
+            client: .preview(threads: threads, projects: projects)
+        )
+        model.phase = .connected(endpoint)
+        model.endpoints = [endpoint]
+        model.projects = projects
+        model.threads = threads
+        model.selectedThreadID = "connection-fast-path"
+        return model
+    }
+
+    static func emptyModel() -> CodexMobileViewModel {
+        let model = CodexMobileViewModel(
+            discovery: .preview,
+            endpointCache: .preview,
+            client: .preview(threads: [], projects: [])
+        )
+        model.phase = .connected(
+            CodexServerEndpoint(
+                name: "John Doe's MacBook Pro",
+                host: "john-doe-macbook-pro.local",
+                port: 8765
+            )
+        )
+        return model
+    }
+
+    static func loadingModel() -> CodexMobileViewModel {
+        let model = emptyModel()
+        model.isRefreshing = true
+        return model
+    }
+
+    private static func thread(
+        id: String,
+        preview: String,
+        cwd: String,
+        updatedAt: Date
+    ) -> CodexThread {
+        CodexThread(
+            id: id,
+            preview: preview,
+            cwd: cwd,
+            modelProvider: "openai",
+            source: "preview",
+            createdAt: updatedAt.addingTimeInterval(-3_600),
+            updatedAt: updatedAt,
+            turns: []
+        )
+    }
+
+}
+
+private extension CodexServiceDiscoveryClient {
+    static var preview: Self {
+        var client = Self()
+        client.discover = { _ in [] }
+        client.discoverFirst = { _ in nil }
+        client.stop = {}
+        return client
+    }
+}
+
+private extension CodexEndpointCacheClient {
+    static var preview: Self {
+        var client = Self()
+        client.load = { nil }
+        client.save = { _ in }
+        client.clear = {}
+        return client
+    }
+}
+
+private extension CodexServerClient {
+    static func preview(
+        threads: [CodexThread],
+        projects: [CodexProject]
+    ) -> Self {
+        var client = Self()
+        client.connect = { _, _ in }
+        client.disconnect = {}
+        client.listModels = { _ in [] }
+        client.readConfig = { _ in
+            CodexConfigSnapshot(
+                model: nil,
+                modelProvider: nil,
+                reasoningEffort: nil
+            )
+        }
+        client.setDefaults = { _, _ in }
+        client.listThreads = { cwd in
+            guard let cwd else {
+                return threads
+            }
+            return threads.filter { $0.cwd == cwd }
+        }
+        client.listProjects = { projects }
+        client.readThread = { threadID in
+            guard let thread = threads.first(where: { $0.id == threadID }) ?? threads.first else {
+                throw DashboardPreviewError()
+            }
+            return thread
+        }
+        client.archiveThread = { _ in }
+        client.deleteThread = { _ in }
+        client.resumeThread = { _, _, _ in
+            throw DashboardPreviewError()
+        }
+        client.startThread = { _, _, _ in
+            throw DashboardPreviewError()
+        }
+        client.startTurn = { _, _, _, _, _ in
+            CodexTurn(id: "preview-turn", status: "completed", items: [])
+        }
+        client.steerTurn = { _, expectedTurnID, _ in expectedTurnID }
+        return client
+    }
+}
+
+private struct DashboardPreviewError: Error {}
+
+#Preview("Dashboard") {
+    NavigationStack {
+        DashboardView(model: DashboardPreviewData.populatedModel())
+    }
+}
+
+#Preview("Dashboard Empty") {
+    NavigationStack {
+        DashboardView(model: DashboardPreviewData.emptyModel())
+    }
+}
+
+#Preview("Dashboard Loading") {
+    NavigationStack {
+        DashboardView(model: DashboardPreviewData.loadingModel())
+    }
+}

@@ -37,12 +37,21 @@ struct ContentView: View {
             await model.bootstrap()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            guard newPhase == .active, !isRunningPreview else {
+            guard !isRunningPreview else {
                 return
             }
 
-            Task {
-                await model.reconnectIfNeededAfterForeground()
+            switch newPhase {
+            case .active:
+                Task {
+                    await model.reconnectIfNeededAfterForeground()
+                }
+            case .inactive:
+                model.recordPossibleLifecycleInterruption()
+            case .background:
+                model.prepareForBackground()
+            @unknown default:
+                break
             }
         }
     }

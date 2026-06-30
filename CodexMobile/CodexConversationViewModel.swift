@@ -249,12 +249,20 @@ final class CodexConversationViewModel {
 
         do {
             let thread = try await client.readThread(selectedThreadID)
-            selectedThread = thread
-            reduceTimeline(.loadedThread(thread))
+            applyAuthoritativeThread(thread)
         } catch {
             CodexLog.error("[conversation] Refresh selected thread failed threadID=\(selectedThreadID) error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
         }
+    }
+
+    func applyAuthoritativeThread(_ thread: CodexThread) {
+        guard selectedThreadID == thread.id else {
+            return
+        }
+
+        selectedThread = thread
+        reduceTimeline(.loadedThread(thread))
     }
 
     func handle(_ notification: CodexServerNotification) {

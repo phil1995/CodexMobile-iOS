@@ -257,7 +257,7 @@ private struct MarkdownBlockRenderer: MarkupVisitor {
     private var nextID = 0
 
     mutating func render(_ text: String) -> [MarkdownBlock] {
-        let document = Document(parsing: text)
+        let document = Markdown.Document(parsing: text)
         let blocks = visit(document)
         return blocks.isEmpty ? [makeBlock(.paragraph(attributedText("")))] : blocks
     }
@@ -266,7 +266,7 @@ private struct MarkdownBlockRenderer: MarkupVisitor {
         renderChildren(of: markup)
     }
 
-    mutating func visitDocument(_ document: Document) -> [MarkdownBlock] {
+    mutating func visitDocument(_ document: Markdown.Document) -> [MarkdownBlock] {
         renderChildren(of: document)
     }
 

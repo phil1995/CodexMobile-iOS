@@ -2,6 +2,7 @@ import CodexConnectionKit
 import Dependencies
 import Foundation
 import Observation
+import UIKit
 
 @MainActor
 @Observable
@@ -41,9 +42,13 @@ final class CodexMobileViewModel {
     @ObservationIgnored private var notificationTask: Task<Void, Never>?
     @ObservationIgnored private var connectionEventTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var activeThreadRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var didBootstrap = false
     @ObservationIgnored private var shouldMaintainConnection = false
     @ObservationIgnored private var preferredEndpoint: CodexServerEndpoint?
+    @ObservationIgnored private var backgroundedRunningThreadID: String?
+    @ObservationIgnored private var backgroundedActiveTurnID: String?
+    @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     init(
         discovery: CodexServiceDiscoveryClient? = nil,
@@ -248,6 +253,10 @@ final class CodexMobileViewModel {
             CodexLog.info("[viewmodel] Connected endpoint=\(endpoint.logDescription)")
             startListeningForServerEvents()
             await refreshServerState()
+            await recoverActiveThreadAfterLifecycle(
+                threadID: selectedThreadID,
+                reason: "connect"
+            )
             return true
         } catch {
             CodexLog.error("[viewmodel] Connect failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
@@ -266,6 +275,9 @@ final class CodexMobileViewModel {
         reconnectTask = nil
         notificationTask?.cancel()
         notificationTask = nil
+        activeThreadRecoveryTask?.cancel()
+        activeThreadRecoveryTask = nil
+        endBackgroundTaskIfNeeded()
         Task {
             await client.disconnect()
         }
@@ -289,12 +301,12 @@ final class CodexMobileViewModel {
 
         do {
             async let fetchedThreads = client.listThreads(cwd: nil)
-            async let fetchedProjects = client.listProjects()
             async let fetchedModels = client.listModels(includeHidden: false)
             async let fetchedConfig = client.readConfig(cwd: selectedProjectCWD)
 
-            threads = try await fetchedThreads
-            projects = try await fetchedProjects
+            let threadSnapshot = try await fetchedThreads
+            threads = threadSnapshot
+            projects = CodexProject.projects(from: threadSnapshot)
             models = try await fetchedModels
 
             let config = try await fetchedConfig
@@ -317,25 +329,50 @@ final class CodexMobileViewModel {
 
     func reconnectIfNeededAfterForeground() async {
         startListeningForConnectionEvents()
+        let recoveryThreadID = consumeBackgroundedRunningThreadID() ?? selectedThreadID
 
         guard shouldMaintainConnection, let endpoint = preferredEndpoint else {
             CodexLog.debug("[viewmodel] Foreground reconnect skipped shouldMaintainConnection=\(shouldMaintainConnection)")
+            endBackgroundTaskIfNeeded()
             return
         }
 
         if phase.isConnected {
             CodexLog.info("[viewmodel] Foreground refresh for connected endpoint=\(endpoint.logDescription)")
             await refreshServerState()
+            await recoverActiveThreadAfterLifecycle(
+                threadID: recoveryThreadID,
+                reason: "foreground"
+            )
+            endBackgroundTaskIfNeeded()
             return
         }
 
         guard phase != .connecting else {
             CodexLog.debug("[viewmodel] Foreground reconnect skipped because connection is already in progress")
+            endBackgroundTaskIfNeeded()
             return
         }
 
         CodexLog.info("[viewmodel] Foreground reconnect endpoint=\(endpoint.logDescription)")
-        await reconnect(to: endpoint)
+        await reconnect(to: endpoint, recoveryThreadID: recoveryThreadID)
+        endBackgroundTaskIfNeeded()
+    }
+
+    func recordPossibleLifecycleInterruption() {
+        guard let selectedThreadID,
+              let activeTurnID = conversation.activeTurnID else {
+            return
+        }
+
+        backgroundedRunningThreadID = selectedThreadID
+        backgroundedActiveTurnID = activeTurnID
+        CodexLog.info("[viewmodel] Recorded running thread before lifecycle interruption threadID=\(selectedThreadID) turnID=\(activeTurnID)")
+    }
+
+    func prepareForBackground() {
+        recordPossibleLifecycleInterruption()
+        startBackgroundTaskIfNeeded()
     }
 
     func selectProject(_ cwd: String?) async {
@@ -520,10 +557,9 @@ final class CodexMobileViewModel {
         }
 
         do {
-            async let fetchedThreads = client.listThreads(cwd: nil)
-            async let fetchedProjects = client.listProjects()
-            threads = try await fetchedThreads
-            projects = try await fetchedProjects
+            let threadSnapshot = try await client.listThreads(cwd: nil)
+            threads = threadSnapshot
+            projects = CodexProject.projects(from: threadSnapshot)
         } catch {
             CodexLog.error("[viewmodel] Refresh threads failed error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
@@ -584,35 +620,12 @@ final class CodexMobileViewModel {
 
     private func removeThreadFromOverview(_ thread: CodexThread) {
         threads.removeAll { $0.id == thread.id }
-        projects = makeProjects(from: threads)
+        projects = CodexProject.projects(from: threads)
 
         if selectedThreadID == thread.id {
             selectedThreadID = nil
             selectedThread = nil
             messages = []
-        }
-    }
-
-    private func makeProjects(from threads: [CodexThread]) -> [CodexProject] {
-        let grouped = Dictionary(grouping: threads) { $0.cwd }
-        return grouped.map { cwd, threads in
-            CodexProject(
-                cwd: cwd,
-                threadCount: threads.count,
-                updatedAt: threads.compactMap(\.updatedAt).max()
-            )
-        }
-        .sorted { lhs, rhs in
-            switch (lhs.updatedAt, rhs.updatedAt) {
-            case let (left?, right?):
-                return left > right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            case (nil, nil):
-                return lhs.cwd.localizedCaseInsensitiveCompare(rhs.cwd) == .orderedAscending
-            }
         }
     }
 
@@ -707,7 +720,7 @@ final class CodexMobileViewModel {
         }
     }
 
-    private func reconnect(to endpoint: CodexServerEndpoint) async {
+    private func reconnect(to endpoint: CodexServerEndpoint, recoveryThreadID: String? = nil) async {
         guard shouldMaintainConnection else {
             CodexLog.debug("[viewmodel] Reconnect skipped because connection maintenance is disabled")
             return
@@ -725,6 +738,10 @@ final class CodexMobileViewModel {
             CodexLog.info("[viewmodel] Reconnected endpoint=\(endpoint.logDescription)")
             startListeningForServerEvents()
             await refreshServerState()
+            await recoverActiveThreadAfterLifecycle(
+                threadID: recoveryThreadID ?? selectedThreadID,
+                reason: "reconnect"
+            )
         } catch {
             CodexLog.error("[viewmodel] Reconnect failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
             phase = .connecting
@@ -737,6 +754,115 @@ final class CodexMobileViewModel {
         preferredEndpoint = endpoint
         endpointCache.save(endpoint)
         CodexLog.debug("[viewmodel] Remembered successful endpoint=\(endpoint.logDescription)")
+    }
+
+    private func consumeBackgroundedRunningThreadID() -> String? {
+        defer {
+            backgroundedRunningThreadID = nil
+            backgroundedActiveTurnID = nil
+        }
+        return backgroundedRunningThreadID
+    }
+
+    private func recoverActiveThreadAfterLifecycle(threadID: String?, reason: String) async {
+        guard let threadID else {
+            return
+        }
+
+        if let activeThreadRecoveryTask {
+            CodexLog.debug("[viewmodel] Awaiting existing active-thread recovery reason=\(reason) threadID=\(threadID)")
+            await activeThreadRecoveryTask.value
+            return
+        }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            await performActiveThreadRecovery(threadID: threadID, reason: reason)
+        }
+        activeThreadRecoveryTask = task
+        await task.value
+        activeThreadRecoveryTask = nil
+    }
+
+    private func performActiveThreadRecovery(threadID: String, reason: String) async {
+        guard phase.isConnected else {
+            CodexLog.debug("[viewmodel] Skipping active-thread recovery while disconnected reason=\(reason) threadID=\(threadID)")
+            return
+        }
+
+        CodexLog.info("[viewmodel] Recovering active thread reason=\(reason) threadID=\(threadID)")
+        await refreshThreadAuthoritatively(threadID)
+
+        guard selectedThreadID == threadID else {
+            return
+        }
+
+        guard conversation.activeTurnID != nil else {
+            await sendNextQueuedMessageIfPossible()
+            return
+        }
+
+        for _ in 0..<15 {
+            await sleep(.seconds(2))
+            guard !Task.isCancelled,
+                  phase.isConnected,
+                  selectedThreadID == threadID,
+                  conversation.activeTurnID != nil else {
+                break
+            }
+            await refreshThreadAuthoritatively(threadID)
+        }
+
+        await sendNextQueuedMessageIfPossible()
+    }
+
+    private func refreshThreadAuthoritatively(_ threadID: String) async {
+        do {
+            let thread = try await client.readThread(threadID)
+            upsertThreadInOverview(thread)
+            if selectedThreadID == threadID {
+                conversation.applyAuthoritativeThread(thread)
+            }
+            statusMessage = nil
+        } catch {
+            CodexLog.error("[viewmodel] Authoritative thread refresh failed threadID=\(threadID) error=\(CodexLog.describe(error))")
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    private func upsertThreadInOverview(_ thread: CodexThread) {
+        if let index = threads.firstIndex(where: { $0.id == thread.id }) {
+            threads[index] = thread
+        } else {
+            threads.append(thread)
+        }
+        projects = CodexProject.projects(from: threads)
+    }
+
+    private func startBackgroundTaskIfNeeded() {
+        guard conversation.activeTurnID != nil,
+              backgroundTaskID == .invalid else {
+            return
+        }
+
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "CodexRunGrace") { [weak self] in
+            Task { @MainActor in
+                self?.endBackgroundTaskIfNeeded()
+            }
+        }
+        CodexLog.info("[viewmodel] Started background task for active turn")
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        guard backgroundTaskID != .invalid else {
+            return
+        }
+
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
+        CodexLog.debug("[viewmodel] Ended background task")
     }
 
     private func handle(_ notification: CodexServerNotification) async {
