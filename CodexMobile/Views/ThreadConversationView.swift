@@ -189,9 +189,9 @@ private struct ComposerBar: View {
     let sendMessage: @MainActor () async -> Void
 
     var body: some View {
-        GlassPanel {
-            VStack(spacing: 10) {
-                if !conversation.queuedComposerMessages.isEmpty {
+        VStack(spacing: 6) {
+            if !conversation.queuedComposerMessages.isEmpty {
+                GlassPanel {
                     QueuedComposerMessagesView(
                         messages: conversation.queuedComposerMessages,
                         isTurnActive: conversation.isTurnActive,
@@ -203,30 +203,34 @@ private struct ComposerBar: View {
                         }
                     )
                 }
+            }
 
-                TextField("Message", text: $conversation.composerText, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...5)
-                    .frame(minHeight: 28, alignment: .center)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        Task { await sendMessage() }
+            GlassPanel {
+                VStack(spacing: 10) {
+                    TextField("Message", text: $conversation.composerText, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...5)
+                        .frame(minHeight: 28, alignment: .center)
+                        .submitLabel(.send)
+                        .onSubmit {
+                            Task { await sendMessage() }
+                        }
+
+                    HStack(alignment: .center, spacing: 10) {
+                        ModelReasoningMenu(model: model)
+
+                        Spacer(minLength: 0)
+
+                        Button {
+                            Task { await sendMessage() }
+                        } label: {
+                            Image(systemName: sendButtonSystemName)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .disabled(sendButtonIsDisabled)
+                        .accessibilityLabel(sendButtonAccessibilityLabel)
                     }
-
-                HStack(alignment: .center, spacing: 10) {
-                    ModelReasoningMenu(model: model)
-
-                    Spacer(minLength: 0)
-
-                    Button {
-                        Task { await sendMessage() }
-                    } label: {
-                        Image(systemName: sendButtonSystemName)
-                            .frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(sendButtonIsDisabled)
-                    .accessibilityLabel(sendButtonAccessibilityLabel)
                 }
             }
         }
@@ -237,11 +241,7 @@ private struct ComposerBar: View {
             return "hourglass"
         }
 
-        guard conversation.isTurnActive else {
-            return "arrow.up"
-        }
-
-        return "text.badge.plus"
+        return "arrow.up"
     }
 
     private var sendButtonIsDisabled: Bool {
