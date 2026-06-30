@@ -510,7 +510,13 @@ private struct ThreadRow: View {
                     }
 
                     if let updatedAt = thread.updatedAt {
-                        Text(updatedAt, format: .dateTime.month().day())
+                        Text(
+                            updatedAt,
+                            format: .relative(
+                                presentation: .numeric,
+                                unitsStyle: .abbreviated
+                            )
+                        )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
