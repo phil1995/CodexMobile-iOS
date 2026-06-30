@@ -503,12 +503,6 @@ private struct ThreadRow: View {
 
                     Spacer()
 
-                    if isProcessing {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .accessibilityLabel("Processing")
-                    }
-
                     if let updatedAt = thread.updatedAt {
                         Text(
                             updatedAt,
@@ -519,6 +513,18 @@ private struct ThreadRow: View {
                         )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .opacity(isProcessing ? 0 : 1)
+                            .overlay {
+                                if isProcessing {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .accessibilityLabel("Processing")
+                                }
+                            }
+                    } else if isProcessing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .accessibilityLabel("Processing")
                     }
                 }
             }
