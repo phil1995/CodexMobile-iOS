@@ -106,10 +106,10 @@ extension CodexServerClient {
         let client = CodexClient()
         return Self(
             notifications: {
-                client.notifications
+                client.notificationStream()
             },
             connectionEvents: {
-                client.connectionEvents
+                client.connectionEventStream()
             },
             connect: { endpoint, handshakeTimeout in
                 try await client.connect(to: endpoint, handshakeTimeout: handshakeTimeout ?? 12)

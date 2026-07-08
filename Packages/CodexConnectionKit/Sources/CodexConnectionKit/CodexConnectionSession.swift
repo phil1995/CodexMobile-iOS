@@ -60,11 +60,6 @@ public actor CodexClient {
         }
     }
 
-    public nonisolated let notifications: AsyncStream<CodexServerNotification>
-    public nonisolated let connectionEvents: AsyncStream<CodexConnectionEvent>
-
-    private let notificationContinuation: AsyncStream<CodexServerNotification>.Continuation
-    private let connectionEventContinuation: AsyncStream<CodexConnectionEvent>.Continuation
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder.codex
 
@@ -75,30 +70,99 @@ public actor CodexClient {
     private var nextRequestID = 1
     private var connectedEndpoint: CodexServerEndpoint?
 
-    public init() {
-        var continuation: AsyncStream<CodexServerNotification>.Continuation?
-        self.notifications = AsyncStream { streamContinuation in
-            continuation = streamContinuation
-        }
-        guard let continuation else {
-            fatalError("Could not create notification stream")
-        }
-        self.notificationContinuation = continuation
+    private var notificationSubscribers: [UUID: AsyncStream<CodexServerNotification>.Continuation] = [:]
+    private var connectionEventSubscribers: [UUID: AsyncStream<CodexConnectionEvent>.Continuation] = [:]
+    /// Stream IDs whose termination arrived before their registration hop onto the actor completed.
+    private var prematurelyTerminatedSubscriberIDs: Set<UUID> = []
 
-        var connectionEventContinuation: AsyncStream<CodexConnectionEvent>.Continuation?
-        self.connectionEvents = AsyncStream { streamContinuation in
-            connectionEventContinuation = streamContinuation
-        }
-        guard let connectionEventContinuation else {
-            fatalError("Could not create connection event stream")
-        }
-        self.connectionEventContinuation = connectionEventContinuation
-    }
+    public init() {}
 
     deinit {
         receiveTask?.cancel()
-        notificationContinuation.finish()
-        connectionEventContinuation.finish()
+        notificationSubscribers.values.forEach { $0.finish() }
+        connectionEventSubscribers.values.forEach { $0.finish() }
+    }
+
+    /// Creates an independent stream of server notifications.
+    ///
+    /// `AsyncStream` supports only a single consumer and terminates permanently when that consumer's
+    /// task is cancelled. Listeners are cancelled and recreated across reconnects, so every call must
+    /// hand out a fresh stream; events are fanned out to all live subscribers.
+    public nonisolated func notificationStream() -> AsyncStream<CodexServerNotification> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            continuation.onTermination = { [weak self] _ in
+                guard let self else {
+                    return
+                }
+                Task { await self.removeNotificationSubscriber(id) }
+            }
+            Task { [weak self] in
+                await self?.addNotificationSubscriber(id, continuation: continuation)
+            }
+        }
+    }
+
+    /// Creates an independent stream of connection lifecycle events. See ``notificationStream()``.
+    public nonisolated func connectionEventStream() -> AsyncStream<CodexConnectionEvent> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            continuation.onTermination = { [weak self] _ in
+                guard let self else {
+                    return
+                }
+                Task { await self.removeConnectionEventSubscriber(id) }
+            }
+            Task { [weak self] in
+                await self?.addConnectionEventSubscriber(id, continuation: continuation)
+            }
+        }
+    }
+
+    private func addNotificationSubscriber(
+        _ id: UUID,
+        continuation: AsyncStream<CodexServerNotification>.Continuation
+    ) {
+        if prematurelyTerminatedSubscriberIDs.remove(id) != nil {
+            continuation.finish()
+            return
+        }
+        notificationSubscribers[id] = continuation
+    }
+
+    private func removeNotificationSubscriber(_ id: UUID) {
+        if notificationSubscribers.removeValue(forKey: id) == nil {
+            prematurelyTerminatedSubscriberIDs.insert(id)
+        }
+    }
+
+    private func addConnectionEventSubscriber(
+        _ id: UUID,
+        continuation: AsyncStream<CodexConnectionEvent>.Continuation
+    ) {
+        if prematurelyTerminatedSubscriberIDs.remove(id) != nil {
+            continuation.finish()
+            return
+        }
+        connectionEventSubscribers[id] = continuation
+    }
+
+    private func removeConnectionEventSubscriber(_ id: UUID) {
+        if connectionEventSubscribers.removeValue(forKey: id) == nil {
+            prematurelyTerminatedSubscriberIDs.insert(id)
+        }
+    }
+
+    private func yieldNotification(_ notification: CodexServerNotification) {
+        for continuation in notificationSubscribers.values {
+            continuation.yield(notification)
+        }
+    }
+
+    private func yieldConnectionEvent(_ event: CodexConnectionEvent) {
+        for continuation in connectionEventSubscribers.values {
+            continuation.yield(event)
+        }
     }
 
     public func connect(to endpoint: CodexServerEndpoint, handshakeTimeout: TimeInterval = 12) async throws {
@@ -135,7 +199,7 @@ public actor CodexClient {
                 timeout: handshakeTimeout
             )
             CodexLog.info("[connection] Handshake completed endpoint=\(endpoint.logDescription)")
-            connectionEventContinuation.yield(.connected(endpoint))
+            yieldConnectionEvent(.connected(endpoint))
         } catch {
             CodexLog.error("[connection] Handshake failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
             await closeFailedConnection(with: error)
@@ -156,7 +220,7 @@ public actor CodexClient {
         }
         if let endpoint {
             CodexLog.info("[connection] Disconnected endpoint=\(endpoint.logDescription)")
-            connectionEventContinuation.yield(.disconnected(endpoint, reason: nil))
+            yieldConnectionEvent(.disconnected(endpoint, reason: nil))
         }
     }
 
@@ -488,7 +552,7 @@ public actor CodexClient {
         finishPending(with: error)
         if let endpoint {
             CodexLog.warning("[connection] Closed after receive failure endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
-            connectionEventContinuation.yield(.disconnected(endpoint, reason: error.localizedDescription))
+            yieldConnectionEvent(.disconnected(endpoint, reason: error.localizedDescription))
         }
     }
 
@@ -510,7 +574,7 @@ public actor CodexClient {
         let response = try decoder.decode(RPCResponse.self, from: data)
         if let method = response.method {
             CodexLog.debug("[rpc] <- notification method=\(method) bytes=\(data.count)")
-            notificationContinuation.yield(CodexServerNotification(method: method, params: response.params))
+            yieldNotification(CodexServerNotification(method: method, params: response.params))
             return
         }
 
