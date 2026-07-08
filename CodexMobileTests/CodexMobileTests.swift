@@ -297,8 +297,9 @@ final class CodexMobileTests: XCTestCase {
 
         XCTAssertEqual(model.endpoints, [cachedEndpoint])
         XCTAssertEqual(model.phase, .connected(cachedEndpoint))
+        let recordedAttempts = await recorder.recordedAttempts()
         XCTAssertEqual(
-            await recorder.recordedAttempts(),
+            recordedAttempts,
             [CapturedConnectionAttempt(endpoint: cachedEndpoint, handshakeTimeout: 2)]
         )
         XCTAssertEqual(cache.saved(), [cachedEndpoint])
@@ -329,8 +330,9 @@ final class CodexMobileTests: XCTestCase {
 
         XCTAssertEqual(model.endpoints, [discoveredEndpoint])
         XCTAssertEqual(model.phase, .connected(discoveredEndpoint))
+        let recordedAttempts = await recorder.recordedAttempts()
         XCTAssertEqual(
-            await recorder.recordedAttempts(),
+            recordedAttempts,
             [
                 CapturedConnectionAttempt(endpoint: staleEndpoint, handshakeTimeout: 2),
                 CapturedConnectionAttempt(endpoint: discoveredEndpoint, handshakeTimeout: nil)
@@ -421,7 +423,8 @@ final class CodexMobileTests: XCTestCase {
 
         await model.reconnectIfNeededAfterForeground()
 
-        XCTAssertEqual(await readRecorder.recordedThreadIDs(), [selectedThread.id])
+        let recordedThreadIDs = await readRecorder.recordedThreadIDs()
+        XCTAssertEqual(recordedThreadIDs, [selectedThread.id])
         XCTAssertNil(model.conversation.activeTurnID)
         XCTAssertEqual(model.composerText, "draft that should stay")
         XCTAssertEqual(
@@ -458,7 +461,8 @@ final class CodexMobileTests: XCTestCase {
 
         await model.reconnectIfNeededAfterForeground()
 
-        XCTAssertEqual(await readRecorder.recordedThreadIDs(), [thread.id])
+        let recordedThreadIDs = await readRecorder.recordedThreadIDs()
+        XCTAssertEqual(recordedThreadIDs, [thread.id])
         XCTAssertEqual(model.selectedThread, thread)
     }
 
@@ -484,7 +488,8 @@ final class CodexMobileTests: XCTestCase {
         let model = CodexMobileViewModel(
             endpointCache: EndpointCacheBox().client(),
             client: client,
-            sleep: { _ in }
+            sleep: { _ in },
+            uuid: { UUID(uuidString: "00000000-0000-0000-0000-000000000004")! }
         )
 
         await model.connect(to: endpoint)
@@ -497,8 +502,9 @@ final class CodexMobileTests: XCTestCase {
 
         await model.reconnectIfNeededAfterForeground()
 
+        let recordedRequest = await turnRecorder.recordedRequest()
         XCTAssertEqual(
-            await turnRecorder.recordedRequest(),
+            recordedRequest,
             CapturedTurnRequest(
                 threadID: completedThread.id,
                 text: "Follow up",
@@ -537,7 +543,8 @@ final class CodexMobileTests: XCTestCase {
 
         await model.reconnectIfNeededAfterForeground()
 
-        XCTAssertEqual(await readRecorder.recordedThreadIDs(), [backgroundedThread.id])
+        let recordedThreadIDs = await readRecorder.recordedThreadIDs()
+        XCTAssertEqual(recordedThreadIDs, [backgroundedThread.id])
         XCTAssertEqual(model.selectedThreadID, selectedThread.id)
     }
 
@@ -589,8 +596,10 @@ final class CodexMobileTests: XCTestCase {
 
         let thread = try JSONDecoder().decode(CodexThread.self, from: data)
 
-        XCTAssertEqual(thread.createdAt?.timeIntervalSince1970, 1_782_548_130.125, accuracy: 0.001)
-        XCTAssertEqual(thread.updatedAt?.timeIntervalSince1970, 1_782_553_512.5, accuracy: 0.001)
+        let createdAt = try XCTUnwrap(thread.createdAt)
+        let updatedAt = try XCTUnwrap(thread.updatedAt)
+        XCTAssertEqual(createdAt.timeIntervalSince1970, 1_782_548_130.125, accuracy: 0.001)
+        XCTAssertEqual(updatedAt.timeIntervalSince1970, 1_782_553_512.5, accuracy: 0.001)
     }
 
     func testSendComposerMessageUsesInjectedClientAndUUID() async {
@@ -762,7 +771,8 @@ final class CodexMobileTests: XCTestCase {
 
         await model.archiveThread(thread)
 
-        XCTAssertEqual(await recorder.archived(), [thread.id])
+        let archivedThreadIDs = await recorder.archived()
+        XCTAssertEqual(archivedThreadIDs, [thread.id])
         XCTAssertTrue(model.threads.isEmpty)
         XCTAssertTrue(model.projects.isEmpty)
         XCTAssertNil(model.selectedThreadID)
@@ -792,7 +802,8 @@ final class CodexMobileTests: XCTestCase {
 
         await model.deleteThread(thread)
 
-        XCTAssertEqual(await recorder.deleted(), [thread.id])
+        let deletedThreadIDs = await recorder.deleted()
+        XCTAssertEqual(deletedThreadIDs, [thread.id])
         XCTAssertTrue(model.threads.isEmpty)
         XCTAssertTrue(model.projects.isEmpty)
         XCTAssertNil(model.selectedThreadID)

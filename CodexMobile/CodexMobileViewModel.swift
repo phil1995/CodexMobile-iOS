@@ -72,6 +72,7 @@ final class CodexMobileViewModel {
         }
         self.conversation = conversation ?? CodexConversationViewModel(
             client: resolvedClient,
+            sleep: sleep,
             uuid: uuid
         )
     }
