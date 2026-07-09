@@ -155,6 +155,30 @@ public enum CodexTimelineReducer {
             applyStartedItem(notification.params, selectedThreadID: selectedThreadID, state: &state)
         case "item/agentMessage/delta":
             applyAgentDelta(notification.params, selectedThreadID: selectedThreadID, state: &state)
+        case "item/plan/delta":
+            applyItemDelta(
+                notification.params,
+                selectedThreadID: selectedThreadID,
+                role: .assistant,
+                title: "Plan",
+                state: &state
+            )
+        case "item/commandExecution/outputDelta":
+            applyItemDelta(
+                notification.params,
+                selectedThreadID: selectedThreadID,
+                role: .tool,
+                title: "Command",
+                state: &state
+            )
+        case "item/fileChange/outputDelta":
+            applyItemDelta(
+                notification.params,
+                selectedThreadID: selectedThreadID,
+                role: .tool,
+                title: "Files",
+                state: &state
+            )
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
             applyReasoningDelta(notification.params, selectedThreadID: selectedThreadID, state: &state)
         case "item/reasoning/summaryPartAdded":
@@ -207,7 +231,7 @@ public enum CodexTimelineReducer {
         guard let object = params?.objectValue,
               isSelectedThread(object, selectedThreadID: selectedThreadID),
               let item = object["item"]?.objectValue,
-              item["type"]?.stringValue == "reasoning" else {
+              let type = item["type"]?.stringValue else {
             return
         }
 
@@ -215,14 +239,37 @@ public enum CodexTimelineReducer {
             ?? notificationItemID(in: object)
             ?? streamingItemID(in: object, selectedThreadID: selectedThreadID)
         let turnID = notificationTurnID(in: object) ?? itemID
-        let initialText = CodexConversationTimeline
-            .message(from: .object(item), turnID: turnID)?
-            .text ?? ""
+        let initialMessage = CodexConversationTimeline.message(
+            from: .object(item),
+            turnID: turnID
+        )
+
+        let role: CodexMessageRole
+        let title: String
+        var initialText = initialMessage?.text ?? ""
+        switch type {
+        case "reasoning":
+            role = .reasoning
+            title = "Thinking"
+        case "plan":
+            role = .assistant
+            title = "Plan"
+        case "commandExecution":
+            role = .tool
+            title = "Command"
+            initialText = streamPreamble(initialText)
+        case "fileChange":
+            role = .tool
+            title = "Files"
+            initialText = streamPreamble(initialText)
+        default:
+            return
+        }
 
         upsertStreamingMessage(
             id: itemID,
-            role: .reasoning,
-            title: "Thinking",
+            role: role,
+            title: title,
             initialText: initialText,
             state: &state
         )
@@ -265,6 +312,29 @@ public enum CodexTimelineReducer {
             role: .reasoning,
             title: "Thinking",
             delta: delta,
+            state: &state
+        )
+    }
+
+    private static func applyItemDelta(
+        _ params: JSONValue?,
+        selectedThreadID: String?,
+        role: CodexMessageRole,
+        title: String,
+        state: inout CodexTimelineState
+    ) {
+        guard let params,
+              let delta = try? params.decoded(as: TimelineItemDelta.self),
+              delta.threadID == selectedThreadID,
+              !delta.delta.isEmpty else {
+            return
+        }
+
+        upsertStreamingMessage(
+            id: delta.itemID,
+            role: role,
+            title: title,
+            delta: delta.delta,
             state: &state
         )
     }
@@ -312,25 +382,40 @@ public enum CodexTimelineReducer {
         }
 
         let itemID = item["id"]?.stringValue ?? notificationItemID(in: object)
-        guard let itemID,
-              let index = state.messages.lastIndex(where: { $0.id == itemID }) else {
+        guard let itemID else {
             return
         }
 
-        if let completed = CodexConversationTimeline.message(
+        let completed = CodexConversationTimeline.message(
             from: .object(item),
             turnID: notificationTurnID(in: object) ?? itemID
-        ) {
-            state.messages[index].role = completed.role
-            state.messages[index].title = completed.title
-            state.messages[index].text = completed.text
-        }
+        )
 
-        if item["type"]?.stringValue == "reasoning" {
-            state.messages[index].role = .reasoning
-            state.messages[index].title = "Thinking"
+        if let index = state.messages.lastIndex(where: { $0.id == itemID }) {
+            if let completed {
+                state.messages[index].role = completed.role
+                state.messages[index].title = completed.title
+                state.messages[index].text = completed.text
+            }
+
+            if item["type"]?.stringValue == "reasoning" {
+                state.messages[index].role = .reasoning
+                state.messages[index].title = "Thinking"
+            }
+            state.messages[index].status = "completed"
+        } else if var completed,
+                  let type = item["type"]?.stringValue,
+                  ["plan", "commandExecution", "fileChange"].contains(type) {
+            completed.status = "completed"
+            state.messages.append(completed)
         }
-        state.messages[index].status = "completed"
+    }
+
+    private static func streamPreamble(_ text: String) -> String {
+        guard !text.isEmpty, !text.hasSuffix("\n\n") else {
+            return text
+        }
+        return text + "\n\n"
     }
 
     private static func upsertStreamingMessage(
@@ -390,6 +475,34 @@ public enum CodexTimelineReducer {
 
     private static func notificationTurnID(in object: [String: JSONValue]) -> String? {
         object["turnId"]?.stringValue ?? object["turn_id"]?.stringValue
+    }
+}
+
+private struct TimelineItemDelta: Decodable {
+    let threadID: String
+    let turnID: String
+    let itemID: String
+    let delta: String
+
+    private enum CodingKeys: String, CodingKey {
+        case threadID = "threadId"
+        case turnID = "turnId"
+        case itemID = "itemId"
+        case threadIDSnake = "thread_id"
+        case turnIDSnake = "turn_id"
+        case itemIDSnake = "item_id"
+        case delta
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        threadID = try container.decodeIfPresent(String.self, forKey: .threadID)
+            ?? container.decode(String.self, forKey: .threadIDSnake)
+        turnID = try container.decodeIfPresent(String.self, forKey: .turnID)
+            ?? container.decode(String.self, forKey: .turnIDSnake)
+        itemID = try container.decodeIfPresent(String.self, forKey: .itemID)
+            ?? container.decode(String.self, forKey: .itemIDSnake)
+        delta = try container.decode(String.self, forKey: .delta)
     }
 }
 

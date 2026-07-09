@@ -212,6 +212,201 @@ struct CodexTimelineReducerTests {
         #expect(state.activity == .thinking)
     }
 
+    @Test func `Plan stream is visible and completion replaces provisional text`() {
+        var state = CodexTimelineState(activeTurnID: "turn-1")
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/started",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "item": .object([
+                            "id": .string("plan-1"),
+                            "type": .string("plan"),
+                            "text": .string("")
+                        ])
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/plan/delta",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "itemId": .string("plan-1"),
+                        "delta": .string("Provisional plan")
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+
+        #expect(
+            state.messages == [
+                CodexMessage(
+                    id: "plan-1",
+                    role: .assistant,
+                    title: "Plan",
+                    text: "Provisional plan",
+                    status: "running"
+                )
+            ]
+        )
+        #expect(state.activity == .responding)
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/completed",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "item": .object([
+                            "id": .string("plan-1"),
+                            "type": .string("plan"),
+                            "text": .string("Authoritative plan")
+                        ])
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+
+        #expect(state.messages.first?.text == "Authoritative plan")
+        #expect(state.messages.first?.status == "completed")
+    }
+
+    @Test func `Command output streams beneath its command`() {
+        var state = CodexTimelineState(activeTurnID: "turn-1")
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/started",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "item": .object([
+                            "id": .string("command-1"),
+                            "type": .string("commandExecution"),
+                            "command": .string("pwd"),
+                            "status": .string("inProgress")
+                        ])
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/commandExecution/outputDelta",
+                    params: .object([
+                        "thread_id": .string("thread-1"),
+                        "turn_id": .string("turn-1"),
+                        "item_id": .string("command-1"),
+                        "delta": .string("/tmp/project\n")
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+
+        #expect(
+            state.messages == [
+                CodexMessage(
+                    id: "command-1",
+                    role: .tool,
+                    title: "Command",
+                    text: "pwd\n\n/tmp/project\n",
+                    status: "running"
+                )
+            ]
+        )
+        #expect(state.activity == .processing("Command"))
+    }
+
+    @Test func `File change output streams and completes without a refresh`() {
+        var state = CodexTimelineState(activeTurnID: "turn-1")
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/started",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "item": .object([
+                            "id": .string("files-1"),
+                            "type": .string("fileChange"),
+                            "changes": .array([]),
+                            "status": .string("inProgress")
+                        ])
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/fileChange/outputDelta",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "itemId": .string("files-1"),
+                        "delta": .string("Applied patch")
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+
+        #expect(state.messages.first?.title == "Files")
+        #expect(state.messages.first?.text == "0 file change(s)\n\nApplied patch")
+        #expect(state.messages.first?.status == "running")
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .serverNotification(
+                CodexServerNotification(
+                    method: "item/completed",
+                    params: .object([
+                        "threadId": .string("thread-1"),
+                        "turnId": .string("turn-1"),
+                        "item": .object([
+                            "id": .string("files-1"),
+                            "type": .string("fileChange"),
+                            "changes": .array([
+                                .object([
+                                    "path": .string("Sources/App.swift")
+                                ])
+                            ]),
+                            "status": .string("completed")
+                        ])
+                    ])
+                ),
+                selectedThreadID: "thread-1"
+            )
+        )
+
+        #expect(state.messages.first?.text == "1 file change(s)")
+        #expect(state.messages.first?.status == "completed")
+    }
+
     @Test func `Notifications for other threads are ignored`() {
         // Given a timeline with an existing message for the selected thread.
         var state = CodexTimelineState(messages: [
