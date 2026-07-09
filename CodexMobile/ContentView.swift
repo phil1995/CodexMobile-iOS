@@ -24,6 +24,7 @@ struct ContentView: View {
                         .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
                 } detail: {
                     ThreadConversationView(model: model, conversation: model.conversation)
+                        .id(ObjectIdentifier(model.conversation))
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {

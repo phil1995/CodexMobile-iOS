@@ -45,11 +45,8 @@ struct DashboardView: View {
                         await model.startNewChat()
                     }
                 } selectThread: { thread in
-                    Task { @MainActor in
-                        model.prepareThread(thread)
-                        showConversation()
-                        await model.selectThread(thread)
-                    }
+                    model.selectThread(thread)
+                    showConversation()
                 } archiveThread: { thread in
                     Task { @MainActor in
                         await model.archiveThread(thread)

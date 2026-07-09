@@ -26,7 +26,7 @@ final class CodexMobileViewModel {
     var endpoints: [CodexServerEndpoint] = []
     var projects: [CodexProject] = []
     var threads: [CodexThread] = []
-    var conversation: CodexConversationViewModel
+    var conversation: CodexConversationSessionViewModel
     var models: [CodexModel] = []
     var selectedModelID: String?
     var selectedReasoning: CodexReasoningEffort = .medium
@@ -39,6 +39,7 @@ final class CodexMobileViewModel {
     @ObservationIgnored private let endpointCache: CodexEndpointCacheClient
     @ObservationIgnored private let client: CodexServerClient
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
+    @ObservationIgnored private let makeConversation: @MainActor () -> CodexConversationSessionViewModel
     @ObservationIgnored private var notificationTask: Task<Void, Never>?
     @ObservationIgnored private var connectionEventTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -54,7 +55,7 @@ final class CodexMobileViewModel {
         discovery: CodexServiceDiscoveryClient? = nil,
         endpointCache: CodexEndpointCacheClient? = nil,
         client: CodexServerClient? = nil,
-        conversation: CodexConversationViewModel? = nil,
+        conversation: CodexConversationSessionViewModel? = nil,
         sleep: (@Sendable (Duration) async -> Void)? = nil,
         uuid: (@Sendable () -> UUID)? = nil
     ) {
@@ -62,19 +63,28 @@ final class CodexMobileViewModel {
         @Dependency(\.codexEndpointCache) var defaultEndpointCache
         @Dependency(\.codexServerClient) var defaultClient
         @Dependency(\.continuousClock) var defaultClock
+        @Dependency(\.uuid) var defaultUUID
 
         let resolvedClient = client ?? defaultClient
+        let resolvedSleep = sleep ?? { duration in
+            try? await defaultClock.sleep(for: duration)
+        }
+        let resolvedUUID = uuid ?? {
+            defaultUUID()
+        }
+        let conversationFactory: @MainActor () -> CodexConversationSessionViewModel = {
+            CodexConversationSessionViewModel(
+                client: resolvedClient,
+                sleep: resolvedSleep,
+                uuid: resolvedUUID
+            )
+        }
         self.discovery = discovery ?? defaultDiscovery
         self.endpointCache = endpointCache ?? defaultEndpointCache
         self.client = resolvedClient
-        self.sleep = sleep ?? { duration in
-            try? await defaultClock.sleep(for: duration)
-        }
-        self.conversation = conversation ?? CodexConversationViewModel(
-            client: resolvedClient,
-            sleep: sleep,
-            uuid: uuid
-        )
+        self.sleep = resolvedSleep
+        self.makeConversation = conversationFactory
+        self.conversation = conversation ?? conversationFactory()
     }
 
     var visibleThreads: [CodexThread] {
@@ -285,9 +295,7 @@ final class CodexMobileViewModel {
         phase = .idle
         projects = []
         threads = []
-        selectedThreadID = nil
-        selectedThread = nil
-        messages = []
+        replaceConversation(with: makeConversation())
     }
 
     func refreshServerState() async {
@@ -377,10 +385,9 @@ final class CodexMobileViewModel {
     }
 
     func selectProject(_ cwd: String?) async {
-        selectedProjectCWD = cwd
-        selectedThreadID = nil
-        selectedThread = nil
-        messages = []
+        let session = makeConversation()
+        session.prepareNewChat(in: cwd)
+        replaceConversation(with: session)
         await refreshConfiguration()
     }
 
@@ -396,7 +403,8 @@ final class CodexMobileViewModel {
     }
 
     func startNewChat() async {
-        await conversation.startNewChat(
+        let session = conversation
+        await session.startNewChat(
             selectedModel: { [weak self] in
                 self?.selectedModelRequestValue
             },
@@ -417,41 +425,53 @@ final class CodexMobileViewModel {
                 await self?.refreshThreadsOnly()
             }
         )
-        if let message = conversation.statusMessage {
+        guard conversation === session else {
+            return
+        }
+        if let message = session.statusMessage {
             statusMessage = message
         }
     }
 
     func startNewChat(in cwd: String) async {
-        conversation.prepareNewChat(in: cwd)
+        prepareNewChat(in: cwd)
         await startNewChat()
     }
 
     func prepareNewChat(in cwd: String) {
-        conversation.prepareNewChat(in: cwd)
+        let session = makeConversation()
+        session.prepareNewChat(in: cwd)
+        replaceConversation(with: session)
     }
 
-    func selectThread(_ thread: CodexThread) async {
-        conversation.prepareExistingChat(thread)
-        if let session = await conversation.loadExistingChat(
+    func selectThread(_ thread: CodexThread) {
+        let session = makeConversation()
+        session.prepareExistingChat(thread)
+        replaceConversation(with: session)
+
+        session.loadExistingChat(
             model: selectedModelRequestValue,
             refreshThreads: { [weak self] in
                 await self?.refreshThreadsOnly()
+            },
+            didLoadSession: { [weak self, weak session] configuration in
+                guard let self,
+                      let session,
+                      conversation === session else {
+                    return
+                }
+                apply(sessionConfiguration: configuration)
+            },
+            didFinish: { [weak self, weak session] in
+                guard let self,
+                      let session,
+                      conversation === session,
+                      let message = session.statusMessage else {
+                    return
+                }
+                statusMessage = message
             }
-        ) {
-            selectedModelID = models.first { $0.requestValue == session.model || $0.id == session.model }?.id
-                ?? selectedModelID
-            if let effort = session.reasoningEffort {
-                selectedReasoning = effort
-            }
-        }
-        if let message = conversation.statusMessage {
-            statusMessage = message
-        }
-    }
-
-    func prepareThread(_ thread: CodexThread) {
-        conversation.prepareExistingChat(thread)
+        )
     }
 
     func archiveThread(_ thread: CodexThread) async {
@@ -489,7 +509,8 @@ final class CodexMobileViewModel {
     }
 
     func sendComposerMessage() async {
-        await conversation.sendComposerMessage(
+        let session = conversation
+        await session.sendComposerMessage(
             model: selectedModelRequestValue,
             reasoningEffort: selectedReasoning,
             ensureThread: { [weak self] in
@@ -499,37 +520,48 @@ final class CodexMobileViewModel {
                 await startNewChat()
                 return selectedThreadID != nil
             },
-            refreshSelectedThread: { [weak self] in
-                await self?.refreshSelectedThread()
+            refreshSelectedThread: { [weak session] in
+                await session?.refreshSelectedThread()
             },
             refreshThreads: { [weak self] in
                 await self?.refreshThreadsOnly()
             }
         )
-        if let message = conversation.statusMessage {
+        guard conversation === session else {
+            return
+        }
+        if let message = session.statusMessage {
             statusMessage = message
         }
     }
 
     func sendNextQueuedMessageIfPossible() async {
-        await conversation.sendNextQueuedMessageIfPossible(
+        let session = conversation
+        await session.sendNextQueuedMessageIfPossible(
             model: selectedModelRequestValue,
             reasoningEffort: selectedReasoning,
-            refreshSelectedThread: { [weak self] in
-                await self?.refreshSelectedThread()
+            refreshSelectedThread: { [weak session] in
+                await session?.refreshSelectedThread()
             },
             refreshThreads: { [weak self] in
                 await self?.refreshThreadsOnly()
             }
         )
-        if let message = conversation.statusMessage {
+        guard conversation === session else {
+            return
+        }
+        if let message = session.statusMessage {
             statusMessage = message
         }
     }
 
     func steerQueuedMessage(_ message: QueuedComposerMessage) async {
-        await conversation.steerQueuedMessage(message)
-        if let message = conversation.statusMessage {
+        let session = conversation
+        await session.steerQueuedMessage(message)
+        guard conversation === session else {
+            return
+        }
+        if let message = session.statusMessage {
             statusMessage = message
         }
     }
@@ -568,8 +600,12 @@ final class CodexMobileViewModel {
     }
 
     private func refreshSelectedThread() async {
-        await conversation.refreshSelectedThread()
-        if let message = conversation.statusMessage {
+        let session = conversation
+        await session.refreshSelectedThread()
+        guard conversation === session else {
+            return
+        }
+        if let message = session.statusMessage {
             statusMessage = message
         }
     }
@@ -605,6 +641,29 @@ final class CodexMobileViewModel {
         }
     }
 
+    private func apply(sessionConfiguration: CodexSessionConfiguration) {
+        selectedModelID = models.first {
+            $0.requestValue == sessionConfiguration.model || $0.id == sessionConfiguration.model
+        }?.id ?? selectedModelID
+
+        if let effort = sessionConfiguration.reasoningEffort {
+            selectedReasoning = effort
+        }
+    }
+
+    /// Installs a new conversation lifetime and deterministically retires the previous one.
+    ///
+    /// A session owns navigation-scoped work such as `thread/read`. Explicit cancellation prevents
+    /// stale work from continuing while the old instance is still retained by an RPC. Its `deinit`
+    /// performs the same cancellation as a final safety net.
+    private func replaceConversation(with replacement: CodexConversationSessionViewModel) {
+        guard conversation !== replacement else {
+            return
+        }
+        conversation.cancelInFlightWork()
+        conversation = replacement
+    }
+
     private func normalizeSelections() {
         if let selectedProjectCWD,
            !projects.contains(where: { $0.cwd == selectedProjectCWD }) {
@@ -613,9 +672,7 @@ final class CodexMobileViewModel {
 
         if let selectedThreadID,
            !threads.contains(where: { $0.id == selectedThreadID }) {
-            self.selectedThreadID = nil
-            selectedThread = nil
-            messages = []
+            replaceConversation(with: makeConversation())
         }
     }
 
@@ -624,9 +681,7 @@ final class CodexMobileViewModel {
         projects = CodexProject.projects(from: threads)
 
         if selectedThreadID == thread.id {
-            selectedThreadID = nil
-            selectedThread = nil
-            messages = []
+            replaceConversation(with: makeConversation())
         }
     }
 
@@ -867,18 +922,22 @@ final class CodexMobileViewModel {
     }
 
     private func handle(_ notification: CodexServerNotification) async {
-        conversation.handle(notification)
+        let session = conversation
+        session.handle(notification)
 
         switch notification.method {
         case "item/completed":
-            await refreshSelectedThread()
+            await session.refreshSelectedThread()
             await refreshThreadsOnly()
         case "turn/completed":
-            await refreshSelectedThread()
+            await session.refreshSelectedThread()
             await refreshThreadsOnly()
+            guard conversation === session else {
+                return
+            }
             await sendNextQueuedMessageIfPossible()
         case "thread/name/updated", "thread/tokenUsage/updated":
-            await refreshSelectedThread()
+            await session.refreshSelectedThread()
             await refreshThreadsOnly()
         case "thread/started", "thread/archived", "thread/unarchived":
             await refreshThreadsOnly()

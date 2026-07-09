@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ThreadConversationView: View {
     @Bindable var model: CodexMobileViewModel
-    @Bindable var conversation: CodexConversationViewModel
+    @Bindable var conversation: CodexConversationSessionViewModel
 
     var body: some View {
         ZStack {
@@ -185,7 +185,7 @@ private struct ThreadActivityIndicator: View {
 
 private struct ComposerBar: View {
     @Bindable var model: CodexMobileViewModel
-    @Bindable var conversation: CodexConversationViewModel
+    @Bindable var conversation: CodexConversationSessionViewModel
     let sendMessage: @MainActor () async -> Void
 
     var body: some View {
@@ -480,7 +480,7 @@ private enum ThreadConversationPreviewData {
     }
 
     static func newChatModel() -> CodexMobileViewModel {
-        let conversation = CodexConversationViewModel(client: .preview)
+        let conversation = CodexConversationSessionViewModel(client: .preview)
         conversation.selectedProjectCWD = "/Users/john/Developer/ExampleApp/iOS/ExampleMobile"
         conversation.composerText = "Start by summarizing the app architecture"
 
@@ -500,7 +500,7 @@ private enum ThreadConversationPreviewData {
         messages: [CodexMessage],
         composerText: String
     ) -> CodexMobileViewModel {
-        let conversation = CodexConversationViewModel(client: .preview)
+        let conversation = CodexConversationSessionViewModel(client: .preview)
         conversation.prepareExistingChat(thread)
         conversation.messages = messages
         conversation.composerText = composerText

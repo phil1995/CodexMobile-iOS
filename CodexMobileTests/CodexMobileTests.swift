@@ -99,6 +99,61 @@ private actor ConnectionRecorder {
     }
 }
 
+private actor ThreadReadGate {
+    private let immediateThreads: [String: CodexThread]
+    private var requestedThreadIDs = Set<String>()
+    private var continuations: [String: CheckedContinuation<CodexThread, Error>] = [:]
+
+    init(immediateThreads: [String: CodexThread] = [:]) {
+        self.immediateThreads = immediateThreads
+    }
+
+    func read(_ threadID: String) async throws -> CodexThread {
+        requestedThreadIDs.insert(threadID)
+        if let thread = immediateThreads[threadID] {
+            return thread
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            continuations[threadID] = continuation
+        }
+    }
+
+    func hasRequested(_ threadID: String) -> Bool {
+        requestedThreadIDs.contains(threadID)
+    }
+
+    func resume(with thread: CodexThread) {
+        continuations.removeValue(forKey: thread.id)?.resume(returning: thread)
+    }
+}
+
+private actor CancellationProbe {
+    private var started = false
+    private var cancelled = false
+
+    func waitUntilCancelled() async throws {
+        started = true
+        try await withTaskCancellationHandler {
+            try await Task.sleep(for: .seconds(60))
+        } onCancel: {
+            Task { await self.recordCancellation() }
+        }
+    }
+
+    func didStart() -> Bool {
+        started
+    }
+
+    func wasCancelled() -> Bool {
+        cancelled
+    }
+
+    private func recordCancellation() {
+        cancelled = true
+    }
+}
+
 private final class EndpointCacheBox: @unchecked Sendable {
     private let lock = NSLock()
     private var endpoint: CodexServerEndpoint?
@@ -278,6 +333,102 @@ final class CodexMobileTests: XCTestCase {
 
         XCTAssertEqual(model.endpoints, [endpoint])
         XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testSelectingAnotherThreadCancelsAndIsolatesThePreviousConversationSession() async {
+        let threadA = makeThread(
+            id: "thread-a",
+            cwd: "/tmp/project-a",
+            turns: [
+                CodexTurn(
+                    id: "turn-a",
+                    status: "completed",
+                    items: [
+                        .object([
+                            "id": .string("agent-a"),
+                            "type": .string("agentMessage"),
+                            "text": .string("Thread A")
+                        ])
+                    ]
+                )
+            ]
+        )
+        let threadB = makeThread(
+            id: "thread-b",
+            cwd: "/tmp/project-b",
+            turns: [
+                CodexTurn(
+                    id: "turn-b",
+                    status: "completed",
+                    items: [
+                        .object([
+                            "id": .string("agent-b"),
+                            "type": .string("agentMessage"),
+                            "text": .string("Thread B")
+                        ])
+                    ]
+                )
+            ]
+        )
+        let gate = ThreadReadGate(immediateThreads: [threadB.id: threadB])
+        var client = CodexServerClient()
+        client.readThread = { threadID in
+            try await gate.read(threadID)
+        }
+        client.resumeThread = { _, _, _ in
+            throw TestError()
+        }
+        let model = CodexMobileViewModel(client: client)
+
+        model.selectThread(threadA)
+        let requestedA = await waitUntil { await gate.hasRequested(threadA.id) }
+        XCTAssertTrue(requestedA)
+        let sessionA = model.conversation
+        XCTAssertTrue(sessionA.isLoadingThread)
+
+        model.selectThread(threadB)
+
+        XCTAssertTrue(model.conversation !== sessionA)
+        XCTAssertFalse(sessionA.isLoadingThread)
+        XCTAssertEqual(model.selectedThreadID, threadB.id)
+        XCTAssertEqual(model.messages.first?.text, "Thread B")
+
+        await gate.resume(with: threadA)
+        await Task.yield()
+        await Task.yield()
+
+        XCTAssertEqual(model.selectedThreadID, threadB.id)
+        XCTAssertEqual(model.selectedThread?.id, threadB.id)
+        XCTAssertEqual(model.messages.first?.text, "Thread B")
+    }
+
+    func testConversationSessionDeinitCancelsItsOwnedLoadTask() async {
+        let thread = makeThread(id: "thread-cancelled", cwd: "/tmp/project")
+        let probe = CancellationProbe()
+        var client = CodexServerClient()
+        client.readThread = { _ in
+            try await probe.waitUntilCancelled()
+            throw TestError()
+        }
+
+        var session: CodexConversationSessionViewModel? = CodexConversationSessionViewModel(client: client)
+        weak let weakSession = session
+        session?.prepareExistingChat(thread)
+        session?.loadExistingChat(
+            model: nil,
+            refreshThreads: {},
+            didLoadSession: { _ in },
+            didFinish: {}
+        )
+
+        let didStart = await waitUntil { await probe.didStart() }
+        XCTAssertTrue(didStart)
+
+        session = nil
+
+        let wasCancelled = await waitUntil { await probe.wasCancelled() }
+        XCTAssertTrue(wasCancelled)
+        XCTAssertNil(weakSession)
     }
 
     func testScanAndConnectUsesCachedEndpointFastPath() async {
@@ -853,5 +1004,17 @@ final class CodexMobileTests: XCTestCase {
             updatedAt: Date(timeIntervalSince1970: 2),
             turns: turns
         )
+    }
+
+    private func waitUntil(
+        _ condition: @escaping @Sendable () async -> Bool
+    ) async -> Bool {
+        for _ in 0..<200 {
+            if await condition() {
+                return true
+            }
+            await Task.yield()
+        }
+        return false
     }
 }

@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodexMobile Independent App Audit</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f5f7fb;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --text: #172033;
+      --muted: #5e6a7d;
+      --border: #dfe5ee;
+      --link: #0868d7;
+      --high: #b42318;
+      --high-bg: #fff1f0;
+      --medium: #9a5b00;
+      --medium-bg: #fff8e6;
+      --low: #3867a8;
+      --low-bg: #edf5ff;
+      --shadow: 0 12px 36px rgb(25 39 65 / 8%);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0e1420;
+        --surface: #151d2b;
+        --surface-subtle: #111927;
+        --text: #eef3fb;
+        --muted: #aeb8c7;
+        --border: #2a3547;
+        --link: #70b4ff;
+        --high: #ff9c94;
+        --high-bg: #351c20;
+        --medium: #ffd083;
+        --medium-bg: #332817;
+        --low: #9bc6ff;
+        --low-bg: #192a40;
+        --shadow: 0 16px 42px rgb(0 0 0 / 24%);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      background: var(--background);
+      color: var(--text);
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    main {
+      width: min(980px, calc(100% - 32px));
+      margin: 48px auto 72px;
+    }
+
+    header,
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+    }
+
+    header { padding: clamp(28px, 5vw, 52px); }
+
+    section {
+      margin-top: 24px;
+      padding: clamp(22px, 4vw, 36px);
+    }
+
+    h1,
+    h2,
+    h3 {
+      line-height: 1.2;
+      margin-top: 0;
+    }
+
+    h1 {
+      margin-bottom: 12px;
+      font-size: clamp(2rem, 5vw, 3.2rem);
+      letter-spacing: -0.035em;
+    }
+
+    h2 {
+      margin-bottom: 20px;
+      font-size: 1.45rem;
+      letter-spacing: -0.015em;
+    }
+
+    h3 {
+      margin-bottom: 8px;
+      font-size: 1.08rem;
+    }
+
+    p { margin: 0 0 12px; }
+
+    p:last-child { margin-bottom: 0; }
+
+    a {
+      color: var(--link);
+      text-underline-offset: 0.16em;
+    }
+
+    code {
+      padding: 0.12em 0.35em;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-subtle);
+      font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .eyebrow {
+      margin-bottom: 12px;
+      color: var(--muted);
+      font-size: 0.82rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .summary {
+      max-width: 760px;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 28px;
+    }
+
+    .metric {
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface-subtle);
+    }
+
+    .metric strong {
+      display: block;
+      font-size: 1.6rem;
+      line-height: 1.1;
+    }
+
+    .metric span {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .finding-list {
+      display: grid;
+      gap: 14px;
+    }
+
+    article {
+      padding: 20px;
+      border: 1px solid var(--border);
+      border-left-width: 5px;
+      border-radius: 12px;
+      background: var(--surface-subtle);
+    }
+
+    article.high {
+      border-left-color: var(--high);
+      background: var(--high-bg);
+    }
+
+    article.medium {
+      border-left-color: var(--medium);
+      background: var(--medium-bg);
+    }
+
+    article.low {
+      border-left-color: var(--low);
+      background: var(--low-bg);
+    }
+
+    .severity {
+      display: inline-block;
+      margin-bottom: 10px;
+      padding: 3px 8px;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 750;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .high .severity { color: var(--high); }
+    .medium .severity { color: var(--medium); }
+    .low .severity { color: var(--low); }
+
+    ul {
+      margin: 0;
+      padding-left: 1.3rem;
+    }
+
+    li + li { margin-top: 10px; }
+
+    .scope-note {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    @media (max-width: 640px) {
+      main {
+        width: min(100% - 20px, 980px);
+        margin-top: 16px;
+      }
+
+      .metrics { grid-template-columns: 1fr; }
+    }
+
+    @media print {
+      :root { color-scheme: light; }
+
+      body { background: white; }
+
+      main {
+        width: 100%;
+        margin: 0;
+      }
+
+      header,
+      section {
+        box-shadow: none;
+        break-inside: avoid;
+      }
+
+      article { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Independent code audit · 9 July 2026</p>
+      <h1>CodexMobile App Audit</h1>
+      <p class="summary">
+        Independent review of the tracked application source, shared connection package,
+        generated JSON-RPC schemas, build configuration, assets, and tests. Existing audit
+        notes were intentionally excluded from the review.
+      </p>
+      <div class="metrics" aria-label="Audit summary">
+        <div class="metric"><strong>4</strong><span>High-priority findings</span></div>
+        <div class="metric"><strong>6</strong><span>Medium-priority findings</span></div>
+        <div class="metric"><strong>3</strong><span>Lower-priority gaps</span></div>
+      </div>
+    </header>
+
+    <section>
+      <h2>High priority</h2>
+      <div class="finding-list">
+        <article class="high">
+          <span class="severity">P1 · Protocol</span>
+          <h3>Server approval and user-input requests are silently dropped</h3>
+          <p>
+            Messages containing <code>method</code> are always treated as notifications before
+            their request ID is considered in
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L574">CodexConnectionSession.swift:574</a>.
+            The generated protocol defines request/response flows for command approval, file
+            approval, and user input in <a href="schemas/ServerRequest.json#L21">ServerRequest.json:21</a>.
+            Because the ID is discarded and the app exposes no response path, any turn requiring
+            approval or input can wait indefinitely.
+          </p>
+          <p><strong>Recommended direction:</strong> model server requests separately from notifications, preserve their request IDs, and add typed response APIs and UI.</p>
+        </article>
+
+        <article class="high">
+          <span class="severity">P1 · Concurrency</span>
+          <h3>A stale connection can tear down a successful reconnect</h3>
+          <p>
+            State callbacks capture only the endpoint at
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L181">CodexConnectionSession.swift:181</a>.
+            When reconnecting to the same endpoint, a late failure from the old socket passes the
+            endpoint-ID guard at
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L638">CodexConnectionSession.swift:638</a>
+            and clears the new connection. The old receive loop can also fail all requests belonging
+            to the new connection at
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L528">CodexConnectionSession.swift:528</a>.
+          </p>
+          <p><strong>Recommended direction:</strong> associate callbacks, receive loops, pending requests, and handshake completion with a connection generation or exact connection identity.</p>
+        </article>
+
+        <article class="high">
+          <span class="severity">P1 · Data flow</span>
+          <h3>Overlapping navigation requests can show the wrong conversation</h3>
+          <p><strong>Status:</strong> Addressed by the per-selection conversation session lifecycle documented in <a href="CONVERSATION_SESSION_LIFECYCLE.md">CONVERSATION_SESSION_LIFECYCLE.md</a>.</p>
+          <p>
+            Every thread tap starts an untracked task at
+            <a href="CodexMobile/Views/DashboardView.swift#L47">DashboardView.swift:47</a>.
+            After a network suspension, the result is applied without confirming that the same
+            thread is still selected at
+            <a href="CodexMobile/CodexConversationViewModel.swift#L129">CodexConversationViewModel.swift:129</a>.
+            A slow request for thread A can therefore replace thread B's messages. Turn and steer
+            completions have the same issue when they assign the shared active-turn state at
+            <a href="CodexMobile/CodexConversationViewModel.swift#L297">CodexConversationViewModel.swift:297</a>.
+          </p>
+          <p><strong>Recommended direction:</strong> cancel superseded work or validate a selection generation and thread ID after every suspension point.</p>
+        </article>
+
+        <article class="high">
+          <span class="severity">P1 · User data</span>
+          <h3>Failed messages appear sent while the original text is lost</h3>
+          <p>
+            The composer is cleared at
+            <a href="CodexMobile/CodexConversationViewModel.swift#L170">CodexConversationViewModel.swift:170</a>,
+            then an optimistic message is added. On failure, that message is neither removed nor
+            marked failed, and the original text is not restored at
+            <a href="CodexMobile/CodexConversationViewModel.swift#L303">CodexConversationViewModel.swift:303</a>.
+            Errors are assigned to <code>statusMessage</code>, but no app view reads that property.
+            The current test explicitly expects the stale message and empty composer at
+            <a href="CodexMobileTests/CodexMobileTests.swift#L643">CodexMobileTests.swift:643</a>.
+          </p>
+          <p><strong>Recommended direction:</strong> make optimistic messages carry pending/failed state, provide retry, restore the draft when appropriate, and surface errors in the conversation UI.</p>
+        </article>
+      </div>
+    </section>
+
+    <section>
+      <h2>Medium priority</h2>
+      <div class="finding-list">
+        <article class="medium">
+          <span class="severity">P2 · Security</span>
+          <h3>The app trusts the first Bonjour responder over plaintext WebSocket</h3>
+          <p>
+            The first discovered service is connected automatically and cached, while the endpoint
+            URL uses <code>ws://</code> at
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionKit.swift#L117">CodexConnectionKit.swift:117</a>.
+            The client-visible handshake supplies metadata but no pairing secret or server-identity
+            proof. Unless authentication exists below this layer outside the repository, another
+            device on the LAN can impersonate the bridge.
+          </p>
+          <p><strong>Recommended direction:</strong> pair the devices and authenticate every connection, ideally with TLS or authenticated message encryption.</p>
+        </article>
+
+        <article class="medium">
+          <span class="severity">P2 · Streaming</span>
+          <h3>Plan, command, and file-change streams are absent from the timeline</h3>
+          <p>
+            The reducer handles assistant and reasoning deltas only at
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConversationTimeline.swift#L149">CodexConversationTimeline.swift:149</a>,
+            while <code>item/started</code> accepts reasoning items exclusively. Generated schemas
+            include <a href="schemas/v2/PlanDeltaNotification.json">plan</a>,
+            <a href="schemas/v2/CommandExecutionOutputDeltaNotification.json">command-output</a>, and
+            <a href="schemas/v2/FileChangeOutputDeltaNotification.json">file-change</a> deltas.
+            Long operations remain invisible until an authoritative refresh after completion.
+          </p>
+          <p><strong>Recommended direction:</strong> represent every supported thread item in the shared reducer and update it from typed delta notifications.</p>
+        </article>
+
+        <article class="medium">
+          <span class="severity">P2 · Responsiveness</span>
+          <h3>Notification consumption blocks behind repeated RPC refreshes</h3>
+          <p>
+            The single notification consumer awaits each handler at
+            <a href="CodexMobile/CodexMobileViewModel.swift#L641">CodexMobileViewModel.swift:641</a>.
+            Every completed item then reads the selected thread and lists all threads serially at
+            <a href="CodexMobile/CodexMobileViewModel.swift#L873">CodexMobileViewModel.swift:873</a>.
+            Later streaming deltas accumulate in the default unbounded <code>AsyncStream</code>,
+            which can cause visible lag and memory growth.
+          </p>
+          <p><strong>Recommended direction:</strong> reduce notifications synchronously and coalesce authoritative refreshes in separate cancellable work.</p>
+        </article>
+
+        <article class="medium">
+          <span class="severity">P2 · Discovery</span>
+          <h3>Old discovery timers can prematurely finish later scans</h3>
+          <p>
+            Every scan starts an untracked timeout task at
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionKit.swift#L170">CodexConnectionKit.swift:170</a>.
+            Completing or stopping a scan does not cancel that timer. Since the discovery object is
+            reused, an old timeout can invoke <code>finish()</code> against a newer scan.
+          </p>
+          <p><strong>Recommended direction:</strong> store and cancel the timeout task, or gate completion with a scan generation identifier.</p>
+        </article>
+
+        <article class="medium">
+          <span class="severity">P2 · Performance</span>
+          <h3>Markdown is reparsed and syntax-highlighted on the main actor during streaming</h3>
+          <p>
+            Full Markdown parsing occurs in the view initializer at
+            <a href="CodexMobile/Views/MarkdownMessageText.swift#L12">MarkdownMessageText.swift:12</a>,
+            while code highlighting is recomputed from the body at
+            <a href="CodexMobile/Views/MarkdownMessageText.swift#L173">MarkdownMessageText.swift:173</a>.
+            Token-by-token updates repeatedly process the growing message and other visible content,
+            creating a likely source of conversation scrolling and typing jank.
+          </p>
+          <p><strong>Recommended direction:</strong> cache rendered blocks by stable message identity and revision, move parsing off the main actor, or use a cheaper streaming representation until completion.</p>
+        </article>
+
+        <article class="medium">
+          <span class="severity">P2 · Release</span>
+          <h3>The app-icon set contains no actual images</h3>
+          <p>
+            <a href="CodexMobile/Assets.xcassets/AppIcon.appiconset/Contents.json#L2">The icon catalog</a>
+            declares three icon slots without filenames, and the directory contains no tracked image
+            files. The application therefore has no usable distribution icon.
+          </p>
+          <p><strong>Recommended direction:</strong> add the required 1024×1024 base icon and intentional dark and tinted variants, then validate the archive.</p>
+        </article>
+      </div>
+    </section>
+
+    <section>
+      <h2>Lower-priority gaps</h2>
+      <div class="finding-list">
+        <article class="low">
+          <span class="severity">P3 · Lifecycle</span>
+          <h3>The active-turn background task is not ended on turn completion</h3>
+          <p>
+            A background task is started at
+            <a href="CodexMobile/CodexMobileViewModel.swift#L845">CodexMobileViewModel.swift:845</a>,
+            but the <code>turn/completed</code> path does not end it. It remains active until foregrounding,
+            disconnection, or expiration.
+          </p>
+        </article>
+
+        <article class="low">
+          <span class="severity">P3 · Accessibility</span>
+          <h3>Several interaction and motion details need accessibility treatment</h3>
+          <p>
+            The discovery radar at <a href="CodexMobile/ContentView.swift#L178">ContentView.swift:178</a>
+            does not honor Reduce Motion. Queued-message action icons use 26×26-point plain-button
+            targets, and the selected-thread marker is visual-only, so VoiceOver does not announce
+            the current selection.
+          </p>
+        </article>
+
+        <article class="low">
+          <span class="severity">P3 · Localization</span>
+          <h3>The project has no string catalog</h3>
+          <p>
+            The app contains many localizable SwiftUI literals and enables string extraction in its
+            build settings, but no <code>.xcstrings</code>, <code>.strings</code>, or
+            <code>.stringsdict</code> resource exists. The current product is effectively English-only.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section>
+      <h2>Test coverage observations</h2>
+      <ul>
+        <li>The repository has 23 app unit tests and 5 shared timeline-reducer tests.</li>
+        <li>No test exercises the concrete <code>CodexClient</code> or <code>CodexServiceDiscovery</code>.</li>
+        <li>There are no tests for server requests, stale connection callbacks, overlapping thread selection, failed optimistic-message rollback, or plan/command/file delta streams.</li>
+        <li>There is no UI test target covering navigation, error presentation, accessibility, or background/foreground transitions.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Scope and verification</h2>
+      <p class="scope-note">
+        This was a read-only static audit of tracked source code, protocol schemas, project settings,
+        assets, and tests. Existing untracked audit documents were not opened. No build or test run
+        was performed, and no application source was changed while producing the audit.
+      </p>
+    </section>
+  </main>
+</body>
+</html>

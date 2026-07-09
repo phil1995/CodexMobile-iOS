@@ -10,7 +10,7 @@ struct QueuedComposerMessage: Identifiable, Equatable, Sendable {
 
 @MainActor
 @Observable
-final class CodexConversationViewModel {
+final class CodexConversationSessionViewModel {
     var selectedProjectCWD: String?
     var selectedThreadID: String?
     var selectedThread: CodexThread?
@@ -41,6 +41,9 @@ final class CodexConversationViewModel {
     @ObservationIgnored private let client: CodexServerClient
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     @ObservationIgnored private let generateUUID: @Sendable () -> UUID
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var loadOperationID: Int?
+    @ObservationIgnored private var loadGeneration = 0
 
     init(
         client: CodexServerClient? = nil,
@@ -60,7 +63,24 @@ final class CodexConversationViewModel {
         }
     }
 
+    deinit {
+        loadTask?.cancel()
+    }
+
+    /// Cancels work whose result is meaningful only while this conversation is selected.
+    ///
+    /// The owner calls this before replacing the session. `deinit` repeats the cancellation as a
+    /// safety net, while the explicit call makes cancellation deterministic even if an RPC keeps the
+    /// old session alive briefly.
+    func cancelInFlightWork() {
+        loadTask?.cancel()
+        loadTask = nil
+        loadOperationID = nil
+        isLoadingThread = false
+    }
+
     func prepareNewChat(in cwd: String?) {
+        cancelInFlightWork()
         selectedProjectCWD = cwd
         selectedThreadID = nil
         selectedThread = nil
@@ -70,6 +90,7 @@ final class CodexConversationViewModel {
     }
 
     func prepareExistingChat(_ thread: CodexThread) {
+        cancelInFlightWork()
         selectedProjectCWD = thread.cwd
         selectedThreadID = thread.id
         selectedThread = thread
@@ -116,32 +137,61 @@ final class CodexConversationViewModel {
 
     func loadExistingChat(
         model: String?,
-        refreshThreads: @MainActor () async -> Void
-    ) async -> CodexSessionConfiguration? {
+        refreshThreads: @escaping @MainActor () async -> Void,
+        didLoadSession: @escaping @MainActor (CodexSessionConfiguration) -> Void,
+        didFinish: @escaping @MainActor () -> Void
+    ) {
         guard let threadID = selectedThreadID else {
-            return nil
+            return
         }
 
+        cancelInFlightWork()
         isLoadingThread = true
-        defer { isLoadingThread = false }
+        loadGeneration += 1
+        let operationID = loadGeneration
+        let cwd = selectedProjectCWD
+        let client = client
+        loadOperationID = operationID
 
-        do {
-            let loaded = try await client.readThread(threadID)
-            selectedThread = loaded
-            reduceTimeline(.loadedThread(loaded))
-        } catch {
-            CodexLog.error("[conversation] Read thread failed threadID=\(threadID) error=\(CodexLog.describe(error))")
-            statusMessage = error.localizedDescription
-        }
+        loadTask = Task { @MainActor [weak self] in
+            defer {
+                self?.finishLoad(operationID: operationID)
+                didFinish()
+            }
 
-        do {
-            let session = try await client.resumeThread(threadID, selectedProjectCWD, model)
-            await refreshThreads()
-            return session
-        } catch {
-            CodexLog.error("[conversation] Resume thread failed threadID=\(threadID) error=\(CodexLog.describe(error))")
-            statusMessage = error.localizedDescription
-            return nil
+            do {
+                let loaded = try await client.readThread(threadID)
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.applyLoadedThread(loaded, expectedThreadID: threadID)
+            } catch is CancellationError {
+                return
+            } catch {
+                CodexLog.error("[conversation] Read thread failed threadID=\(threadID) error=\(CodexLog.describe(error))")
+                self?.recordLoadError(error, expectedThreadID: threadID)
+            }
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            do {
+                let session = try await client.resumeThread(threadID, cwd, model)
+                guard !Task.isCancelled else {
+                    return
+                }
+                await refreshThreads()
+                guard !Task.isCancelled else {
+                    return
+                }
+                didLoadSession(session)
+            } catch is CancellationError {
+                return
+            } catch {
+                CodexLog.error("[conversation] Resume thread failed threadID=\(threadID) error=\(CodexLog.describe(error))")
+                self?.recordLoadError(error, expectedThreadID: threadID)
+            }
         }
     }
 
@@ -267,6 +317,32 @@ final class CodexConversationViewModel {
 
     func handle(_ notification: CodexServerNotification) {
         reduceTimeline(.serverNotification(notification, selectedThreadID: selectedThreadID))
+    }
+
+    private func applyLoadedThread(_ thread: CodexThread, expectedThreadID: String) {
+        guard selectedThreadID == expectedThreadID,
+              thread.id == expectedThreadID else {
+            return
+        }
+
+        selectedThread = thread
+        reduceTimeline(.loadedThread(thread))
+    }
+
+    private func recordLoadError(_ error: Error, expectedThreadID: String) {
+        guard selectedThreadID == expectedThreadID else {
+            return
+        }
+        statusMessage = error.localizedDescription
+    }
+
+    private func finishLoad(operationID: Int) {
+        guard loadOperationID == operationID else {
+            return
+        }
+        loadTask = nil
+        loadOperationID = nil
+        isLoadingThread = false
     }
 
     private func startTurnText(
