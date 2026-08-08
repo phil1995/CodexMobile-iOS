@@ -62,10 +62,51 @@ struct CodexTimelineReducerTests {
         // Then both messages are appended with the expected display roles and status.
         #expect(
             state.messages == [
-                CodexMessage(id: "local-1", role: .user, text: "Start"),
-                CodexMessage(id: "local-2", role: .user, text: "Adjust", status: "steering")
+                CodexMessage(
+                    id: "local-1",
+                    role: .user,
+                    text: "Start",
+                    deliveryState: .pending
+                ),
+                CodexMessage(
+                    id: "local-2",
+                    role: .user,
+                    text: "Adjust",
+                    status: "steering",
+                    deliveryState: .pending
+                )
             ]
         )
+    }
+
+    @Test func `Local message delivery can fail and retry without losing text`() {
+        var state = CodexTimelineState()
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .localUserMessage(id: "local-1", text: "Keep this")
+        )
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .localMessageDeliveryUpdated(id: "local-1", state: .failed)
+        )
+        #expect(
+            state.messages == [
+                CodexMessage(
+                    id: "local-1",
+                    role: .user,
+                    text: "Keep this",
+                    deliveryState: .failed
+                )
+            ]
+        )
+
+        CodexTimelineReducer.reduce(
+            &state,
+            event: .localUserMessage(id: "local-1", text: "Keep this")
+        )
+        #expect(state.messages.count == 1)
+        #expect(state.messages.first?.deliveryState == .pending)
     }
 
     @Test func `Server notifications stream and complete assistant message`() {

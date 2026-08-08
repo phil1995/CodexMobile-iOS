@@ -70,6 +70,18 @@ struct StatusPill: View {
 
 struct MessageBubble: View {
     let message: CodexMessage
+    let isRetryEnabled: Bool
+    let retry: (() -> Void)?
+
+    init(
+        message: CodexMessage,
+        isRetryEnabled: Bool = true,
+        retry: (() -> Void)? = nil
+    ) {
+        self.message = message
+        self.isRetryEnabled = isRetryEnabled
+        self.retry = retry
+    }
 
     var body: some View {
         HStack {
@@ -81,7 +93,11 @@ struct MessageBubble: View {
                 ReasoningMessageBubble(message: message)
                     .frame(maxWidth: 680, alignment: .leading)
             } else {
-                StandardMessageBubble(message: message)
+                StandardMessageBubble(
+                    message: message,
+                    isRetryEnabled: isRetryEnabled,
+                    retry: retry
+                )
                     .frame(maxWidth: 680, alignment: message.role == .user ? .trailing : .leading)
             }
 
@@ -94,6 +110,8 @@ struct MessageBubble: View {
 
 private struct StandardMessageBubble: View {
     let message: CodexMessage
+    let isRetryEnabled: Bool
+    let retry: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -114,7 +132,14 @@ private struct StandardMessageBubble: View {
                     alignment: .leading
                 )
 
-            if let status = message.status, status != "completed" {
+            if let deliveryState = message.deliveryState {
+                MessageDeliveryStatus(
+                    state: deliveryState,
+                    isSteering: message.status == "steering",
+                    isRetryEnabled: isRetryEnabled,
+                    retry: retry
+                )
+            } else if let status = message.status, status != "completed" {
                 Text(status)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -133,7 +158,7 @@ private struct StandardMessageBubble: View {
     private var background: Color {
         switch message.role {
         case .user:
-            .blue
+            message.deliveryState == .failed ? .red : .blue
         case .tool:
             Color(.tertiarySystemFill)
         case .assistant, .system:
@@ -141,6 +166,43 @@ private struct StandardMessageBubble: View {
         case .reasoning:
             .clear
         }
+    }
+}
+
+private struct MessageDeliveryStatus: View {
+    let state: CodexMessageDeliveryState
+    let isSteering: Bool
+    let isRetryEnabled: Bool
+    let retry: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch state {
+            case .pending:
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white)
+
+                if isSteering {
+                    Text("Steering")
+                } else {
+                    Text("Sending")
+                }
+            case .failed:
+                Image(systemName: "exclamationmark.circle.fill")
+
+                Text("Not Sent")
+
+                if let retry {
+                    Button("Retry", action: retry)
+                        .buttonStyle(.borderless)
+                        .fontWeight(.semibold)
+                        .disabled(!isRetryEnabled)
+                }
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.white.opacity(0.9))
     }
 }
 

@@ -8,25 +8,33 @@ public enum CodexMessageRole: String, Equatable, Sendable {
     case system
 }
 
+public enum CodexMessageDeliveryState: Equatable, Sendable {
+    case pending
+    case failed
+}
+
 public struct CodexMessage: Identifiable, Equatable, Sendable {
     public let id: String
     public var role: CodexMessageRole
     public var title: String?
     public var text: String
     public var status: String?
+    public var deliveryState: CodexMessageDeliveryState?
 
     public init(
         id: String,
         role: CodexMessageRole,
         title: String? = nil,
         text: String,
-        status: String? = nil
+        status: String? = nil,
+        deliveryState: CodexMessageDeliveryState? = nil
     ) {
         self.id = id
         self.role = role
         self.title = title
         self.text = text
         self.status = status
+        self.deliveryState = deliveryState
     }
 
     public var isStreaming: Bool {
@@ -88,6 +96,8 @@ public enum CodexTimelineEvent: Equatable, Sendable {
     case serverNotification(CodexServerNotification, selectedThreadID: String?)
     case localUserMessage(id: String, text: String)
     case localSteerMessage(id: String, text: String)
+    case localMessageDeliveryUpdated(id: String, state: CodexMessageDeliveryState?)
+    case localMessageRemoved(id: String)
     case cleared
 }
 
@@ -109,26 +119,59 @@ public enum CodexTimelineReducer {
             )
 
         case .localUserMessage(let id, let text):
-            state.messages.append(
-                CodexMessage(
-                    id: id,
-                    role: .user,
-                    text: text
-                )
+            upsertLocalMessage(
+                id: id,
+                text: text,
+                status: nil,
+                state: &state
             )
 
         case .localSteerMessage(let id, let text):
+            upsertLocalMessage(
+                id: id,
+                text: text,
+                status: "steering",
+                state: &state
+            )
+
+        case .localMessageDeliveryUpdated(let id, let deliveryState):
+            guard let index = state.messages.lastIndex(where: { $0.id == id }) else {
+                return
+            }
+            state.messages[index].deliveryState = deliveryState
+            if deliveryState == nil, state.messages[index].role == .user {
+                state.messages[index].status = nil
+            }
+
+        case .localMessageRemoved(let id):
+            state.messages.removeAll { $0.id == id }
+
+        case .cleared:
+            state = CodexTimelineState()
+        }
+    }
+
+    private static func upsertLocalMessage(
+        id: String,
+        text: String,
+        status: String?,
+        state: inout CodexTimelineState
+    ) {
+        if let index = state.messages.lastIndex(where: { $0.id == id }) {
+            state.messages[index].role = .user
+            state.messages[index].text = text
+            state.messages[index].status = status
+            state.messages[index].deliveryState = .pending
+        } else {
             state.messages.append(
                 CodexMessage(
                     id: id,
                     role: .user,
                     text: text,
-                    status: "steering"
+                    status: status,
+                    deliveryState: .pending
                 )
             )
-
-        case .cleared:
-            state = CodexTimelineState()
         }
     }
 

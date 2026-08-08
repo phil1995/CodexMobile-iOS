@@ -178,9 +178,16 @@ public actor CodexClient {
             WebSocket { TCP() }
                 .autoReplyPing(true)
         }
-        connection.onStateUpdate { [weak self] _, state in
+        connection.onStateUpdate { [weak self, weak connection] _, state in
+            guard let connection else {
+                return
+            }
             Task {
-                await self?.handleConnectionState(state, endpoint: endpoint)
+                await self?.handleConnectionState(
+                    state,
+                    endpoint: endpoint,
+                    connection: connection
+                )
             }
         }
         self.connection = connection
@@ -198,11 +205,14 @@ public actor CodexClient {
                 using: connection,
                 timeout: handshakeTimeout
             )
+            guard self.connection === connection else {
+                throw ClientError.disconnected
+            }
             CodexLog.info("[connection] Handshake completed endpoint=\(endpoint.logDescription)")
             yieldConnectionEvent(.connected(endpoint))
         } catch {
             CodexLog.error("[connection] Handshake failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
-            await closeFailedConnection(with: error)
+            await closeFailedConnection(connection, with: error)
             throw error
         }
     }
@@ -450,13 +460,18 @@ public actor CodexClient {
                 ),
                 capabilities: ClientCapabilities(experimentalApi: true)
             ),
-            timeout: timeout
+            timeout: timeout,
+            using: connection
         )
-        try await notify(method: "initialized", params: nil)
+        try await notify(method: "initialized", params: nil, using: connection)
     }
 
-    private func notify(method: String, params: [String: JSONValue]?) async throws {
-        guard let connection else {
+    private func notify(
+        method: String,
+        params: [String: JSONValue]?,
+        using connection: NetworkConnection<WebSocket>
+    ) async throws {
+        guard self.connection === connection else {
             throw ClientError.disconnected
         }
 
@@ -472,19 +487,29 @@ public actor CodexClient {
     private func rpc<Params: Encodable>(
         method: String,
         params: Params,
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 30,
+        using connection: NetworkConnection<WebSocket>? = nil
     ) async throws -> JSONValue {
         let data = try encoder.encode(params)
         let value = try decoder.decode(JSONValue.self, from: data)
-        return try await rpc(method: method, params: value.objectValue, timeout: timeout)
+        return try await rpc(
+            method: method,
+            params: value.objectValue,
+            timeout: timeout,
+            using: connection
+        )
     }
 
     private func rpc(
         method: String,
         params: [String: JSONValue]?,
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 30,
+        using expectedConnection: NetworkConnection<WebSocket>? = nil
     ) async throws -> JSONValue {
-        guard connection != nil else {
+        guard let connection else {
+            throw ClientError.disconnected
+        }
+        if let expectedConnection, connection !== expectedConnection {
             throw ClientError.disconnected
         }
 
@@ -501,7 +526,7 @@ public actor CodexClient {
 
             Task { [weak self] in
                 do {
-                    try await self?.send(request)
+                    try await self?.send(request, using: connection)
                 } catch {
                     await self?.failRequestIfPending(requestID, error: error)
                 }
@@ -509,8 +534,11 @@ public actor CodexClient {
         }
     }
 
-    private func send(_ request: RPCRequest) async throws {
-        guard let connection else {
+    private func send(
+        _ request: RPCRequest,
+        using connection: NetworkConnection<WebSocket>
+    ) async throws {
+        guard self.connection === connection else {
             throw ClientError.disconnected
         }
 
@@ -526,27 +554,35 @@ public actor CodexClient {
         CodexLog.debug("[connection] Receive loop started connectionID=\(connection.id)")
         while !Task.isCancelled {
             guard self.connection === connection else {
-                finishPending(with: ClientError.disconnected)
                 return
             }
 
             do {
                 let message = try await connection.receive()
+                guard self.connection === connection else {
+                    return
+                }
                 try handle(message: message)
             } catch is CancellationError {
                 CodexLog.debug("[connection] Receive loop cancelled connectionID=\(connection.id)")
                 return
             } catch {
                 CodexLog.error("[connection] Receive loop failed connectionID=\(connection.id) error=\(CodexLog.describe(error))")
-                closeAfterReceiveFailure(error)
+                closeAfterReceiveFailure(error, from: connection)
                 return
             }
         }
     }
 
-    private func closeAfterReceiveFailure(_ error: Error) {
+    private func closeAfterReceiveFailure(
+        _ error: Error,
+        from connection: NetworkConnection<WebSocket>
+    ) {
+        guard self.connection === connection else {
+            return
+        }
         let endpoint = connectedEndpoint
-        connection = nil
+        self.connection = nil
         connectedEndpoint = nil
         receiveTask = nil
         finishPending(with: error)
@@ -556,16 +592,20 @@ public actor CodexClient {
         }
     }
 
-    private func closeFailedConnection(with error: Error) async {
-        let connection = connection
+    private func closeFailedConnection(
+        _ connection: NetworkConnection<WebSocket>,
+        with error: Error
+    ) async {
+        guard self.connection === connection else {
+            try? await connection.close(reason: "Superseded connection failed")
+            return
+        }
         receiveTask?.cancel()
         receiveTask = nil
         self.connection = nil
         connectedEndpoint = nil
         finishPending(with: error)
-        if let connection {
-            try? await connection.close(reason: "Connection failed")
-        }
+        try? await connection.close(reason: "Connection failed")
     }
 
     private func handle(message: WebSocket.Message<Data>) throws {
@@ -622,7 +662,8 @@ public actor CodexClient {
 
     private func handleConnectionState(
         _ state: NetworkChannel<WebSocket>.State,
-        endpoint: CodexServerEndpoint
+        endpoint: CodexServerEndpoint,
+        connection: NetworkConnection<WebSocket>
     ) {
         switch state {
         case .setup:
@@ -635,10 +676,7 @@ public actor CodexClient {
             CodexLog.warning("[connection] State waiting endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
         case .failed(let error):
             CodexLog.error("[connection] State failed endpoint=\(endpoint.logDescription) error=\(CodexLog.describe(error))")
-            guard connectedEndpoint?.id == endpoint.id else {
-                return
-            }
-            closeAfterReceiveFailure(error)
+            closeAfterReceiveFailure(error, from: connection)
         case .cancelled:
             CodexLog.info("[connection] State cancelled endpoint=\(endpoint.logDescription)")
         @unknown default:

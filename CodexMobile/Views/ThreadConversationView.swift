@@ -12,7 +12,11 @@ struct ThreadConversationView: View {
 
             MessageList(
                 messages: conversation.messages,
-                activity: conversation.activity
+                activity: conversation.activity,
+                canRetryFailedMessages: !conversation.isSending && !conversation.isTurnActive,
+                retryFailedMessage: { messageID in
+                    Task { await model.retryFailedMessage(messageID) }
+                }
             )
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -26,6 +30,11 @@ struct ThreadConversationView: View {
             VStack(spacing: 8) {
                 if model.isReconnecting {
                     ReconnectingToast()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if let statusMessage = conversation.statusMessage {
+                    ConversationErrorToast(message: statusMessage)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -100,9 +109,31 @@ private struct ReconnectingToast: View {
     }
 }
 
+private struct ConversationErrorToast: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+
+            Text(message)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Conversation error: \(message)")
+    }
+}
+
 private struct MessageList: View {
     let messages: [CodexMessage]
     let activity: CodexThreadActivity
+    let canRetryFailedMessages: Bool
+    let retryFailedMessage: (String) -> Void
 
     private let activityIndicatorID = "thread-activity-indicator"
 
@@ -111,7 +142,13 @@ private struct MessageList: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     ForEach(messages) { message in
-                        MessageBubble(message: message)
+                        MessageBubble(
+                            message: message,
+                            isRetryEnabled: canRetryFailedMessages,
+                            retry: message.deliveryState == .failed ? {
+                                retryFailedMessage(message.id)
+                            } : nil
+                        )
                             .id(message.id)
                     }
 

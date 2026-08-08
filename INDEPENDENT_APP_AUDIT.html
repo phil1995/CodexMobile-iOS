@@ -242,16 +242,16 @@
 <body>
   <main>
     <header>
-      <p class="eyebrow">Independent code audit · 9 July 2026</p>
+      <p class="eyebrow">Independent code audit · Updated 8 August 2026</p>
       <h1>CodexMobile App Audit</h1>
       <p class="summary">
-        Independent review of the tracked application source, shared connection package,
-        generated JSON-RPC schemas, build configuration, assets, and tests. Existing audit
-        notes were intentionally excluded from the review.
+        Current review of the application source, shared connection package, generated JSON-RPC
+        schemas, build configuration, assets, and tests. Findings fixed since the original
+        9 July review have been removed.
       </p>
       <div class="metrics" aria-label="Audit summary">
-        <div class="metric"><strong>4</strong><span>High-priority findings</span></div>
-        <div class="metric"><strong>6</strong><span>Medium-priority findings</span></div>
+        <div class="metric"><strong>1</strong><span>High-priority finding</span></div>
+        <div class="metric"><strong>5</strong><span>Medium-priority findings</span></div>
         <div class="metric"><strong>3</strong><span>Lower-priority gaps</span></div>
       </div>
     </header>
@@ -265,7 +265,7 @@
           <p>
             Messages containing <code>method</code> are always treated as notifications before
             their request ID is considered in
-            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L574">CodexConnectionSession.swift:574</a>.
+            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L611">CodexConnectionSession.swift:611</a>.
             The generated protocol defines request/response flows for command approval, file
             approval, and user input in <a href="schemas/ServerRequest.json#L21">ServerRequest.json:21</a>.
             Because the ID is discarded and the app exposes no response path, any turn requiring
@@ -274,54 +274,6 @@
           <p><strong>Recommended direction:</strong> model server requests separately from notifications, preserve their request IDs, and add typed response APIs and UI.</p>
         </article>
 
-        <article class="high">
-          <span class="severity">P1 · Concurrency</span>
-          <h3>A stale connection can tear down a successful reconnect</h3>
-          <p>
-            State callbacks capture only the endpoint at
-            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L181">CodexConnectionSession.swift:181</a>.
-            When reconnecting to the same endpoint, a late failure from the old socket passes the
-            endpoint-ID guard at
-            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L638">CodexConnectionSession.swift:638</a>
-            and clears the new connection. The old receive loop can also fail all requests belonging
-            to the new connection at
-            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConnectionSession.swift#L528">CodexConnectionSession.swift:528</a>.
-          </p>
-          <p><strong>Recommended direction:</strong> associate callbacks, receive loops, pending requests, and handshake completion with a connection generation or exact connection identity.</p>
-        </article>
-
-        <article class="high">
-          <span class="severity">P1 · Data flow</span>
-          <h3>Overlapping navigation requests can show the wrong conversation</h3>
-          <p><strong>Status:</strong> Addressed by the per-selection conversation session lifecycle documented in <a href="CONVERSATION_SESSION_LIFECYCLE.md">CONVERSATION_SESSION_LIFECYCLE.md</a>.</p>
-          <p>
-            Every thread tap starts an untracked task at
-            <a href="CodexMobile/Views/DashboardView.swift#L47">DashboardView.swift:47</a>.
-            After a network suspension, the result is applied without confirming that the same
-            thread is still selected at
-            <a href="CodexMobile/CodexConversationViewModel.swift#L129">CodexConversationViewModel.swift:129</a>.
-            A slow request for thread A can therefore replace thread B's messages. Turn and steer
-            completions have the same issue when they assign the shared active-turn state at
-            <a href="CodexMobile/CodexConversationViewModel.swift#L297">CodexConversationViewModel.swift:297</a>.
-          </p>
-          <p><strong>Recommended direction:</strong> cancel superseded work or validate a selection generation and thread ID after every suspension point.</p>
-        </article>
-
-        <article class="high">
-          <span class="severity">P1 · User data</span>
-          <h3>Failed messages appear sent while the original text is lost</h3>
-          <p>
-            The composer is cleared at
-            <a href="CodexMobile/CodexConversationViewModel.swift#L170">CodexConversationViewModel.swift:170</a>,
-            then an optimistic message is added. On failure, that message is neither removed nor
-            marked failed, and the original text is not restored at
-            <a href="CodexMobile/CodexConversationViewModel.swift#L303">CodexConversationViewModel.swift:303</a>.
-            Errors are assigned to <code>statusMessage</code>, but no app view reads that property.
-            The current test explicitly expects the stale message and empty composer at
-            <a href="CodexMobileTests/CodexMobileTests.swift#L643">CodexMobileTests.swift:643</a>.
-          </p>
-          <p><strong>Recommended direction:</strong> make optimistic messages carry pending/failed state, provide retry, restore the draft when appropriate, and surface errors in the conversation UI.</p>
-        </article>
       </div>
     </section>
 
@@ -343,28 +295,13 @@
         </article>
 
         <article class="medium">
-          <span class="severity">P2 · Streaming</span>
-          <h3>Plan, command, and file-change streams are absent from the timeline</h3>
-          <p>
-            The reducer handles assistant and reasoning deltas only at
-            <a href="Packages/CodexConnectionKit/Sources/CodexConnectionKit/CodexConversationTimeline.swift#L149">CodexConversationTimeline.swift:149</a>,
-            while <code>item/started</code> accepts reasoning items exclusively. Generated schemas
-            include <a href="schemas/v2/PlanDeltaNotification.json">plan</a>,
-            <a href="schemas/v2/CommandExecutionOutputDeltaNotification.json">command-output</a>, and
-            <a href="schemas/v2/FileChangeOutputDeltaNotification.json">file-change</a> deltas.
-            Long operations remain invisible until an authoritative refresh after completion.
-          </p>
-          <p><strong>Recommended direction:</strong> represent every supported thread item in the shared reducer and update it from typed delta notifications.</p>
-        </article>
-
-        <article class="medium">
           <span class="severity">P2 · Responsiveness</span>
           <h3>Notification consumption blocks behind repeated RPC refreshes</h3>
           <p>
             The single notification consumer awaits each handler at
-            <a href="CodexMobile/CodexMobileViewModel.swift#L641">CodexMobileViewModel.swift:641</a>.
+            <a href="CodexMobile/CodexMobileViewModel.swift#L717">CodexMobileViewModel.swift:717</a>.
             Every completed item then reads the selected thread and lists all threads serially at
-            <a href="CodexMobile/CodexMobileViewModel.swift#L873">CodexMobileViewModel.swift:873</a>.
+            <a href="CodexMobile/CodexMobileViewModel.swift#L950">CodexMobileViewModel.swift:950</a>.
             Later streaming deltas accumulate in the default unbounded <code>AsyncStream</code>,
             which can cause visible lag and memory growth.
           </p>
@@ -418,7 +355,7 @@
           <h3>The active-turn background task is not ended on turn completion</h3>
           <p>
             A background task is started at
-            <a href="CodexMobile/CodexMobileViewModel.swift#L845">CodexMobileViewModel.swift:845</a>,
+            <a href="CodexMobile/CodexMobileViewModel.swift#L922">CodexMobileViewModel.swift:922</a>,
             but the <code>turn/completed</code> path does not end it. It remains active until foregrounding,
             disconnection, or expiration.
           </p>
@@ -428,7 +365,7 @@
           <span class="severity">P3 · Accessibility</span>
           <h3>Several interaction and motion details need accessibility treatment</h3>
           <p>
-            The discovery radar at <a href="CodexMobile/ContentView.swift#L178">ContentView.swift:178</a>
+            The discovery radar at <a href="CodexMobile/ContentView.swift#L179">ContentView.swift:179</a>
             does not honor Reduce Motion. Queued-message action icons use 26×26-point plain-button
             targets, and the selected-thread marker is visual-only, so VoiceOver does not announce
             the current selection.
@@ -450,9 +387,9 @@
     <section>
       <h2>Test coverage observations</h2>
       <ul>
-        <li>The repository has 23 app unit tests and 5 shared timeline-reducer tests.</li>
+        <li>The repository has 26 app unit tests and 9 shared timeline-reducer tests.</li>
         <li>No test exercises the concrete <code>CodexClient</code> or <code>CodexServiceDiscovery</code>.</li>
-        <li>There are no tests for server requests, stale connection callbacks, overlapping thread selection, failed optimistic-message rollback, or plan/command/file delta streams.</li>
+        <li>There are no tests for server requests, discovery timer overlap, refresh coalescing, Markdown streaming performance, or background-task completion.</li>
         <li>There is no UI test target covering navigation, error presentation, accessibility, or background/foreground transitions.</li>
       </ul>
     </section>
@@ -460,9 +397,9 @@
     <section>
       <h2>Scope and verification</h2>
       <p class="scope-note">
-        This was a read-only static audit of tracked source code, protocol schemas, project settings,
-        assets, and tests. Existing untracked audit documents were not opened. No build or test run
-        was performed, and no application source was changed while producing the audit.
+        This update was a read-only static audit of the current application and shared-package
+        source, protocol schemas, project settings, assets, and tests. The shared package was built
+        and its 9 tests passed on macOS; no iOS application build or UI test run was performed.
       </p>
     </section>
   </main>

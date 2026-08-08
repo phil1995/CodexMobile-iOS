@@ -202,7 +202,8 @@ final class CodexConversationSessionViewModel {
         refreshSelectedThread: @MainActor () async -> Void,
         refreshThreads: @MainActor () async -> Void
     ) async {
-        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = composerText
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isSending else {
             return
         }
@@ -228,11 +229,19 @@ final class CodexConversationSessionViewModel {
             return
         }
 
+        let retryMessageID = messages.last(where: {
+            $0.role == .user
+                && $0.deliveryState == .failed
+                && $0.text == text
+        })?.id
         _ = await startTurnText(
             text,
+            localMessageID: retryMessageID ?? "local-\(generateUUID().uuidString)",
             threadID: threadID,
             model: model,
             reasoningEffort: reasoningEffort,
+            failedDraftToRestore: draft,
+            keepFailedMessage: true,
             refreshSelectedThread: refreshSelectedThread,
             refreshThreads: refreshThreads
         )
@@ -256,9 +265,12 @@ final class CodexConversationSessionViewModel {
         let queuedMessage = queuedComposerMessages.removeFirst()
         let didStartTurn = await startTurnText(
             queuedMessage.text,
+            localMessageID: "local-\(generateUUID().uuidString)",
             threadID: threadID,
             model: model,
             reasoningEffort: reasoningEffort,
+            failedDraftToRestore: nil,
+            keepFailedMessage: false,
             refreshSelectedThread: refreshSelectedThread,
             refreshThreads: refreshThreads
         )
@@ -290,6 +302,43 @@ final class CodexConversationSessionViewModel {
 
     func deleteQueuedMessage(_ message: QueuedComposerMessage) {
         queuedComposerMessages.removeAll { $0.id == message.id }
+    }
+
+    func retryFailedMessage(
+        _ messageID: String,
+        model: String?,
+        reasoningEffort: CodexReasoningEffort?,
+        refreshSelectedThread: @MainActor () async -> Void,
+        refreshThreads: @MainActor () async -> Void
+    ) async {
+        guard !isSending,
+              activeTurnID == nil,
+              let threadID = selectedThreadID,
+              let message = messages.last(where: {
+                  $0.id == messageID && $0.deliveryState == .failed
+              }) else {
+            return
+        }
+
+        let draftToRestore: String?
+        if composerText.trimmingCharacters(in: .whitespacesAndNewlines) == message.text {
+            draftToRestore = composerText
+            composerText = ""
+        } else {
+            draftToRestore = nil
+        }
+
+        _ = await startTurnText(
+            message.text,
+            localMessageID: message.id,
+            threadID: threadID,
+            model: model,
+            reasoningEffort: reasoningEffort,
+            failedDraftToRestore: draftToRestore,
+            keepFailedMessage: true,
+            refreshSelectedThread: refreshSelectedThread,
+            refreshThreads: refreshThreads
+        )
     }
 
     func refreshSelectedThread() async {
@@ -347,9 +396,12 @@ final class CodexConversationSessionViewModel {
 
     private func startTurnText(
         _ text: String,
+        localMessageID: String,
         threadID: String,
         model: String?,
         reasoningEffort: CodexReasoningEffort?,
+        failedDraftToRestore: String?,
+        keepFailedMessage: Bool,
         refreshSelectedThread: @MainActor () async -> Void,
         refreshThreads: @MainActor () async -> Void
     ) async -> Bool {
@@ -357,7 +409,7 @@ final class CodexConversationSessionViewModel {
         statusMessage = nil
         reduceTimeline(
             .localUserMessage(
-                id: "local-\(generateUUID().uuidString)",
+                id: localMessageID,
                 text: text
             )
         )
@@ -370,6 +422,7 @@ final class CodexConversationSessionViewModel {
                 model,
                 reasoningEffort
             )
+            reduceTimeline(.localMessageDeliveryUpdated(id: localMessageID, state: nil))
             activeTurnID = turn.id
             await sleep(.milliseconds(800))
             await refreshSelectedThread()
@@ -379,6 +432,15 @@ final class CodexConversationSessionViewModel {
         } catch {
             CodexLog.error("[conversation] Start turn failed threadID=\(threadID) error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
+            if keepFailedMessage {
+                reduceTimeline(.localMessageDeliveryUpdated(id: localMessageID, state: .failed))
+            } else {
+                reduceTimeline(.localMessageRemoved(id: localMessageID))
+            }
+            if let failedDraftToRestore,
+               composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                composerText = failedDraftToRestore
+            }
             isSending = false
             return false
         }
@@ -391,9 +453,10 @@ final class CodexConversationSessionViewModel {
     ) async -> Bool {
         isSending = true
         statusMessage = nil
+        let localMessageID = "local-\(generateUUID().uuidString)"
         reduceTimeline(
             .localSteerMessage(
-                id: "local-\(generateUUID().uuidString)",
+                id: localMessageID,
                 text: text
             )
         )
@@ -404,11 +467,13 @@ final class CodexConversationSessionViewModel {
                 expectedTurnID,
                 text
             )
+            reduceTimeline(.localMessageDeliveryUpdated(id: localMessageID, state: nil))
             isSending = false
             return true
         } catch {
             CodexLog.error("[conversation] Steer turn failed threadID=\(threadID) expectedTurnID=\(expectedTurnID) error=\(CodexLog.describe(error))")
             statusMessage = error.localizedDescription
+            reduceTimeline(.localMessageRemoved(id: localMessageID))
             isSending = false
             return false
         }

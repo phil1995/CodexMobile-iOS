@@ -555,6 +555,27 @@ final class CodexMobileViewModel {
         }
     }
 
+    func retryFailedMessage(_ messageID: String) async {
+        let session = conversation
+        await session.retryFailedMessage(
+            messageID,
+            model: selectedModelRequestValue,
+            reasoningEffort: selectedReasoning,
+            refreshSelectedThread: { [weak session] in
+                await session?.refreshSelectedThread()
+            },
+            refreshThreads: { [weak self] in
+                await self?.refreshThreadsOnly()
+            }
+        )
+        guard conversation === session else {
+            return
+        }
+        if let message = session.statusMessage {
+            statusMessage = message
+        }
+    }
+
     func steerQueuedMessage(_ message: QueuedComposerMessage) async {
         let session = conversation
         await session.steerQueuedMessage(message)

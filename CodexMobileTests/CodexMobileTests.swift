@@ -797,13 +797,72 @@ final class CodexMobileTests: XCTestCase {
                 CodexMessage(
                     id: "local-\(fixedUUID.uuidString)",
                     role: .user,
-                    text: "Hello"
+                    text: "Hello",
+                    deliveryState: .failed
                 )
             ]
         )
-        XCTAssertEqual(model.composerText, "")
+        XCTAssertEqual(model.composerText, "  Hello  ")
         XCTAssertEqual(model.statusMessage, "Test failure")
         XCTAssertFalse(model.isSending)
+    }
+
+    func testRetryFailedMessageReusesBubbleAndClearsRestoredDraft() async {
+        let fixedUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000005")!
+        let recorder = TurnRequestRecorder()
+        var client = CodexServerClient()
+        client.startTurn = { threadID, text, cwd, model, reasoningEffort in
+            await recorder.record(
+                CapturedTurnRequest(
+                    threadID: threadID,
+                    text: text,
+                    cwd: cwd,
+                    model: model,
+                    reasoningEffort: reasoningEffort
+                )
+            )
+            if await recorder.requestCount() == 1 {
+                throw TestError()
+            }
+            return CodexTurn(id: "turn-retry", status: "inProgress", items: [])
+        }
+        let conversation = CodexConversationSessionViewModel(
+            client: client,
+            sleep: { _ in },
+            uuid: { fixedUUID }
+        )
+        conversation.selectedThreadID = "thread-1"
+        conversation.selectedProjectCWD = "/tmp/project"
+        conversation.composerText = "  Keep my draft  "
+
+        await conversation.sendComposerMessage(
+            model: nil,
+            reasoningEffort: .medium,
+            ensureThread: { true },
+            refreshSelectedThread: {},
+            refreshThreads: {}
+        )
+
+        let messageID = "local-\(fixedUUID.uuidString)"
+        XCTAssertEqual(conversation.composerText, "  Keep my draft  ")
+        XCTAssertEqual(conversation.messages.first?.deliveryState, .failed)
+
+        await conversation.retryFailedMessage(
+            messageID,
+            model: nil,
+            reasoningEffort: .medium,
+            refreshSelectedThread: {},
+            refreshThreads: {}
+        )
+
+        let requestCount = await recorder.requestCount()
+        XCTAssertEqual(requestCount, 2)
+        XCTAssertEqual(conversation.composerText, "")
+        XCTAssertEqual(conversation.messages.count, 1)
+        XCTAssertEqual(conversation.messages.first?.id, messageID)
+        XCTAssertNil(conversation.messages.first?.deliveryState)
+        XCTAssertEqual(conversation.activeTurnID, "turn-retry")
+        XCTAssertNil(conversation.statusMessage)
     }
 
     func testSendComposerMessageQueuesDuringActiveTurn() async {
@@ -893,8 +952,7 @@ final class CodexMobileTests: XCTestCase {
                 CodexMessage(
                     id: "local-\(fixedUUID.uuidString)",
                     role: .user,
-                    text: "Adjust course",
-                    status: "steering"
+                    text: "Adjust course"
                 )
             ]
         )
